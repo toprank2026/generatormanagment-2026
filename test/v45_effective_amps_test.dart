@@ -268,4 +268,65 @@ void main() {
     expect(await subs.inactiveAtMonthIds(month: nov, branchId: main),
         contains('D'));
   });
+
+  test('review 2: a deactivated subscriber stays OUT of an UNPRICED month '
+      '(activeAtMonth must not read a NULL mp.month)', () async {
+    await price(oct); // October priced; November deliberately NOT priced
+    await addSub('U', 10);
+    await history.deactivateFrom(subscriberId: 'U', month: nov, currentAmps: 10);
+
+    // The unpaid branch fires precisely when the price is NULL, so a predicate
+    // that degraded to "active" put the subscriber straight back into the list.
+    expect(await unpaidCount(nov), 0,
+        reason: 'unpriced November must not resurrect a deactivated subscriber');
+    expect(await paidCount(nov), 0);
+    expect(await subs.countByBranch(branchId: main, month: nov), 0);
+    final board = await subs.paymentCountsByBoard(month: nov, branchId: main);
+    expect(board['b']?.unpaid ?? 0, 0, reason: 'board badge agrees');
+    // October (priced, before the deactivation) is untouched.
+    expect(await unpaidCount(oct), 1);
+  });
+
+  test('review 2: an amps edit AFTER a deactivation does not silently '
+      're-activate the subscriber', () async {
+    for (final m in [oct, nov]) {
+      await price(m);
+    }
+    await addSub('R', 10);
+    await history.deactivateFrom(subscriberId: 'R', month: oct, currentAmps: 10);
+    expect(await history.activeAt('R', nov), false);
+
+    // An ordinary amps edit while NOVEMBER is selected must NOT bring them back.
+    await history.recordAmpsChange(
+        subscriberId: 'R', month: nov, previousAmps: 10, newAmps: 15);
+    expect(await history.activeAt('R', nov), false,
+        reason: 'a new row inherits the active state in force');
+    expect(await unpaidCount(nov), 0);
+    // ...and the amps it recorded still apply if they are ever re-activated.
+    expect(await history.effectiveAmpsFor('R', nov), 15);
+  });
+
+  test('review 2: the arrears notice never lists months at-or-after a '
+      'deactivation', () async {
+    for (final m in [aug, sep, oct, nov]) {
+      await price(m);
+    }
+    await addSub('P', 10);
+    // The v42 evidence guard only claims a month this DEVICE holds receipts
+    // for, so another subscriber's receipts provide that evidence.
+    await addSub('E', 10);
+    for (final m in [aug, sep, oct]) {
+      await pay('rE-$m', 'E', m, 10000, amps: 10);
+    }
+    // P is unpaid throughout (real arrears), then deactivated from October.
+    await history.deactivateFrom(subscriberId: 'P', month: oct, currentAmps: 10);
+
+    final months =
+        await subs.previousUnpaidMonths('P', beforeMonth: nov, branchId: main);
+    final listed = months.map((m) => m.month).toList();
+    expect(listed, contains(aug), reason: 'a genuinely unpaid month still shows');
+    expect(listed, contains(sep));
+    expect(listed, isNot(contains(oct)),
+        reason: 'October is not this subscriber billing at all');
+  });
 }

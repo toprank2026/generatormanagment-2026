@@ -721,6 +721,12 @@ class CoreController extends GetxController {
     }
   }
 
+  /// v45 review — true when the LAST [deleteSubscriber] call deactivated the
+  /// subscriber from the selected month instead of hard-deleting them, so the
+  /// UI can say what actually happened ("deactivated from this month onward"
+  /// rather than "deleted").
+  bool lastDeleteDeactivated = false;
+
   /// v35 item 5: returns false (and deletes nothing) when the subscriber has
   /// receipts already inside a settlement (the −520,000 wallet incident).
   Future<bool> deleteSubscriber(String id) async {
@@ -752,8 +758,10 @@ class CoreController extends GetxController {
       loadSubscribers();
       _refreshDashboard();
       update();
+      lastDeleteDeactivated = true; // v45 review: report the real outcome
       return true;
     }
+    lastDeleteDeactivated = false;
     await _subscriberRepo.delete(id, accountantId: null);
     loadSubscribers();
     _refreshDashboard();

@@ -104,6 +104,11 @@ class SubscriberHistoryRepository {
       whereArgs: [subscriberId, month],
       limit: 1,
     );
+    // v45 review: a NEW row must INHERIT the active state in force at that
+    // month, never default to 1 — otherwise an amps edit made at a month after
+    // a month-level deactivation silently brings the subscriber back.
+    final int inherited =
+        (await activeAt(subscriberId, month)) ? 1 : 0;
     final now = _now();
     if (existing.isNotEmpty) {
       final row = existing.first;
@@ -124,7 +129,7 @@ class SubscriberHistoryRepository {
       'subscriber_id': subscriberId,
       'month': month,
       'amps': amps,
-      'active': active ?? 1,
+      'active': active ?? inherited,
       'created_at': now,
       'updated_at': now,
     });

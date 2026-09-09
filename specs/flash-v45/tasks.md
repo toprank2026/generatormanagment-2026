@@ -132,6 +132,20 @@ introduced by v45 itself**, every one fixed and regression-tested.
   popping, stranding the user on the edit form. Folded into the success message.
 - ✅ R12 **`delete_blocked_settled_month` surfaced as a raw key** (the generic `catch`
   printed `$e`); the detail screen now catches `ValidationException` like the edit screen.
+- ✅ R13 **`activeAtMonth()` read `mp.month` from a LEFT JOIN** (5 reports) — in a month with
+  NO price row `mp.month` is NULL, so the predicate degraded to "active" and a deactivated
+  subscriber reappeared in the UNPAID list for every not-yet-priced month (that branch fires
+  precisely because the price is NULL). Both sites now use the BOUND-month twin.
+- ✅ R14 **An amps edit at a month AFTER a deactivation silently re-activated the
+  subscriber** — `upsert` defaulted a new row to `active = 1`; it now INHERITS the state in
+  force, so re-activation must be explicit.
+- ✅ R15 **The arrears notice listed months at-or-after a deactivation** as outstanding.
+- ✅ R16 **A deactivation was reported as "subscriber deleted"** and the dedicated
+  `subscriber_deactivated_from` string was dead; `deleteSubscriber` now reports which path
+  it took and the detail screen says the right thing.
+- ✅ R17 **An account whose MIRROR is empty got the blocking overlay and a "pulled records:
+  0" snackbar on EVERY launch** — a completed restore that applied 0 records has finished;
+  the flag is now checked before the empty-DB probe.
 - ✳ Recorded, not changed (pre-existing, outside the three requirements): accountant branch
   reassignment never re-scopes a device; owner login always activates Main; legacy
   NULL-branch rows invisible in branch-scoped lists; the offline profile switch wipes before
@@ -140,7 +154,7 @@ introduced by v45 itself**, every one fixed and regression-tested.
 ## Gate
 
 - ✅ `flutter analyze` 0 errors / 0 warnings (55 pre-existing infos)
-- ✅ `flutter test` — **122** (112 baseline + 10)
+- ✅ `flutter test` — **125** (112 baseline + 13)
 - ✅ `cd backend && npm test` — **190** (187 baseline + 3)
 - ✅ panel inline JS `node --check`
 - ✅ adversarial review fleet — all confirmed + hand-triaged findings fixed

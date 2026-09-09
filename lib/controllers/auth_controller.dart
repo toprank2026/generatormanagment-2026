@@ -215,7 +215,12 @@ class AuthController extends GetxController {
             if (isLoggedIn.value && Get.isRegistered<SyncController>()) {
               final bool empty = await SyncService().isLocalEmpty();
               final bool? done = await _cache.getInitialSyncDoneRaw();
-              if (empty) {
+              if (done == true) {
+                // v45 review: a completed restore has finished even if it
+                // applied 0 records (a brand-new account whose mirror is
+                // genuinely empty). Without this the overlay + "pulled
+                // records: 0" snackbar reappeared on every cold start.
+              } else if (empty) {
                 // Nothing to show: restore VISIBLY before the user can act.
                 await Get.find<SyncController>().initialSync(silent: false);
               } else if (done == null) {

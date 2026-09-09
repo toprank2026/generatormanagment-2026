@@ -641,8 +641,15 @@ class SubscriberRepository {
     // activation predicate above: a subscriber who actually holds a valid
     // receipt in this month must stay visible in it, or an older client that
     // billed them would make them vanish from BOTH the paid and unpaid lists.
-    outerScopes.add(
-        "AND (${DbHelper.activeAtMonth()} OR r.subscriber_id IS NOT NULL)");
+    //
+    // Review fix #2 — BOUND month, not `mp.month`: `mp` is a LEFT JOIN, so in a
+    // month with no price row `mp.month` is NULL, `h.month <= NULL` is NULL and
+    // the predicate degraded to "active" — putting a deactivated subscriber
+    // back in the UNPAID list for every not-yet-priced month (that branch fires
+    // exactly when the price is NULL). Appended LAST, so the arg order holds.
+    outerScopes.add("AND (${DbHelper.activeAtMonthParam()} "
+        "OR r.subscriber_id IS NOT NULL)");
+    args.add(month);
     final String sql =
         """
       FROM subscribers s
@@ -808,6 +815,9 @@ class SubscriberRepository {
   /// (cash + waived discount on valid receipts) is still short of the due —
   /// newest first.
   ///
+  /// v45 review: months at-or-after a month-level deactivation are NOT listed
+  /// — the subscriber is not part of their billing, so they are not arrears.
+  ///
   /// **This is a NOTIFICATION source only.** Nothing else in the app reads it:
   /// no dashboard figure, no wallet, no settlement, no receipt and no
   /// paid/unpaid derivation. The current month's accounting therefore stays
@@ -849,6 +859,10 @@ class SubscriberRepository {
       ) r ON r.month = mp.month
       WHERE s.id = ?
         AND (${DbHelper.effectiveAmps()} * mp.price_per_amp) - COALESCE(r.cov, 0) > 0
+        -- v45 review: a month at-or-after a month-level deactivation is not
+        -- this subscriber's billing at all, so it is never "arrears". Here
+        -- `mp` is INNER-joined per month, so mp.month is always present.
+        AND ${DbHelper.activeAtMonth()}
         -- v42 review fix — NEVER accuse a paid-up subscriber. `SyncController`
         -- pulls receipts MONTH-SCOPED (`receiptsMonth`), so a device that has
         -- not held a past month's receipts locally sees zero coverage for it and
@@ -897,13 +911,15 @@ class SubscriberRepository {
         "OR r.subscriber_id IS NOT NULL) "
         // v45 review: the board badges must honour the month-level delete too,
         // or a deactivated subscriber counts UNPAID on every later month and
-        // the badge never clears. Same safety valve, no new bind parameter.
-        "AND (${DbHelper.activeAtMonth()} OR r.subscriber_id IS NOT NULL)";
+        // the badge never clears. Same safety valve; BOUND month (see the note
+        // in _paymentStatusFrom — `mp.month` is NULL in an unpriced month).
+        "AND (${DbHelper.activeAtMonthParam()} OR r.subscriber_id IS NOT NULL)";
     final String outerScope = branchId == null
         ? 'WHERE $activation'
         : 'WHERE s.branch_id = ? AND $activation';
     if (branchId != null) args.add(branchId);
-    args.add(month); // activation month (LAST — follows the ? order above)
+    args.add(month); // activation month (follows the ? order above)
+    args.add(month); // v45 review: deactivation lookup (bound, not mp.month)
     final rows = await db.rawQuery("""
       SELECT s.board_id AS bid,
              COUNT(*) AS total,

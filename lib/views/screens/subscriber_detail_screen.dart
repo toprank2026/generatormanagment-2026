@@ -633,7 +633,9 @@ class _SubscriberDetailScreenState extends State<SubscriberDetailScreen> {
           if (mounted) Navigator.of(context).pop(); // leave the detail screen
           Get.snackbar(
             "success".tr,
-            "subscriber_deleted".tr,
+            coreController.lastDeleteDeactivated
+                ? "subscriber_deactivated_from".tr
+                : "subscriber_deleted".tr,
             backgroundColor: Colors.red,
             colorText: Colors.white,
           );
