@@ -1,7 +1,5 @@
 import 'package:generatormanagment/data/db_helper.dart';
-import 'package:generatormanagment/data/models/billing_models.dart';
 import 'package:generatormanagment/data/models/core_models.dart';
-import 'package:generatormanagment/data/repositories/billing_repositories.dart';
 import 'package:sqflite/sqflite.dart';
 
 /// Thrown by controllers when a subscriber create/edit breaks a business rule
@@ -637,7 +635,7 @@ class SubscriberRepository {
         ON mp.month = ?
         AND mp.category = IFNULL(s.category, 'standard')
         AND IFNULL(mp.branch_id, '$main') = IFNULL(s.branch_id, '$main')
-      WHERE ${isPaid ? "mp.price_per_amp IS NOT NULL AND (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) >= (${DbHelper.effectiveAmps()} * mp.price_per_amp + ${DbHelper.correctionDueDelta()})" : "(mp.price_per_amp IS NULL OR (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) < (${DbHelper.effectiveAmps()} * mp.price_per_amp + ${DbHelper.correctionDueDelta()}))"} ${outerScopes.join(' ')}
+      WHERE ${isPaid ? "mp.price_per_amp IS NOT NULL AND (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) >= (s.amps * mp.price_per_amp)" : "(mp.price_per_amp IS NULL OR (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) < (s.amps * mp.price_per_amp))"} ${outerScopes.join(' ')}
     """;
     return (sql: sql, args: args);
   }
@@ -694,41 +692,6 @@ class SubscriberRepository {
   /// in ONE grouped query — feeds the per-row "amount due" line in the
   /// subscriber lists without an N+1. Same coverage rule as
   /// [getByPaymentStatus] (valid receipts only, branch-scoped).
-  /// v44 review fix — per-subscriber DUE for [month] on the same derivation
-  /// every paid/unpaid query uses (frozen amps x price + the in-force
-  /// correction delta), so a list row's "amount due" can never contradict its
-  /// own paid/unpaid dot. Subscribers whose category is unpriced this month
-  /// are absent (the row hides the line, like today).
-  Future<Map<String, double>> dueBySubscriber({
-    required String month,
-    String? branchId,
-  }) async {
-    final db = await _dbHelper.database;
-    const String main = DbHelper.kMainBranchId;
-    final clauses = <String>['mp.price_per_amp IS NOT NULL'];
-    final args = <dynamic>[month];
-    if (branchId != null) {
-      clauses.add("IFNULL(s.branch_id, '$main') = ?");
-      args.add(branchId);
-    }
-    final rows = await db.rawQuery(
-      'SELECT s.id AS sid, '
-      '(${DbHelper.effectiveAmps()} * mp.price_per_amp '
-      '+ ${DbHelper.correctionDueDelta()}) AS due '
-      'FROM subscribers s '
-      'LEFT JOIN monthly_prices mp ON mp.month = ? '
-      "AND mp.category = IFNULL(s.category, 'standard') "
-      "AND IFNULL(mp.branch_id, '$main') = IFNULL(s.branch_id, '$main') "
-      'WHERE ${clauses.join(' AND ')}',
-      args,
-    );
-    final map = <String, double>{};
-    for (final r in rows) {
-      map[r['sid'] as String] = ((r['due'] as num?) ?? 0).toDouble();
-    }
-    return map;
-  }
-
   Future<Map<String, double>> coverageBySubscriber({
     required String month,
     String? branchId,
@@ -820,7 +783,7 @@ class SubscriberRepository {
     args.addAll([subscriberId, limit]);
     final rows = await db.rawQuery("""
       SELECT mp.month AS month,
-             (${DbHelper.effectiveAmps()} * mp.price_per_amp + ${DbHelper.correctionDueDelta()}) AS due,
+             (s.amps * mp.price_per_amp) AS due,
              COALESCE(r.cov, 0) AS coverage
       FROM subscribers s
       JOIN monthly_prices mp
@@ -837,7 +800,7 @@ class SubscriberRepository {
         GROUP BY month
       ) r ON r.month = mp.month
       WHERE s.id = ?
-        AND (${DbHelper.effectiveAmps()} * mp.price_per_amp + ${DbHelper.correctionDueDelta()}) - COALESCE(r.cov, 0) > 0
+        AND (s.amps * mp.price_per_amp) - COALESCE(r.cov, 0) > 0
         -- v42 review fix — NEVER accuse a paid-up subscriber. `SyncController`
         -- pulls receipts MONTH-SCOPED (`receiptsMonth`), so a device that has
         -- not held a past month's receipts locally sees zero coverage for it and
@@ -894,7 +857,7 @@ class SubscriberRepository {
              COUNT(*) AS total,
              SUM(CASE WHEN mp.price_per_amp IS NOT NULL
                        AND (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0))
-                           >= (${DbHelper.effectiveAmps()} * mp.price_per_amp + ${DbHelper.correctionDueDelta()})
+                           >= (s.amps * mp.price_per_amp)
                  THEN 1 ELSE 0 END) AS paid
       FROM subscribers s
       LEFT JOIN (
@@ -960,7 +923,7 @@ class SubscriberRepository {
     final q =
         _paymentStatusFrom(month: month, isPaid: false, branchId: branchId);
     final r = await db.rawQuery(
-      'SELECT SUM(MAX(' "${DbHelper.effectiveAmps()}" ' * mp.price_per_amp + ' "${DbHelper.correctionDueDelta()}" ' '
+      'SELECT SUM(MAX(s.amps * mp.price_per_amp '
       '- COALESCE(r.total_paid, 0) - COALESCE(r.total_discount, 0), 0)) AS rem '
       '${q.sql}',
       q.args,
@@ -981,8 +944,7 @@ class SubscriberRepository {
     final q =
         _paymentStatusFrom(month: month, isPaid: isPaid, branchId: branchId);
     final rows = await db.rawQuery(
-      "SELECT IFNULL(s.category, 'standard') AS cat, "
-      "SUM(${DbHelper.effectiveAmps()}) AS amps "
+      "SELECT IFNULL(s.category, 'standard') AS cat, SUM(s.amps) AS amps "
       "${q.sql} GROUP BY IFNULL(s.category, 'standard')",
       q.args,
     );
@@ -1069,18 +1031,10 @@ class SubscriberRepository {
 
     }
     final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
-    // v43.1: month-scoped -> price the month on the amps that were in force
-    // THEN (see DbHelper.effectiveAmps). All-time keeps the live amps, which is
-    // the current reality and exactly the pre-v43 behaviour.
-    final String ampsExpr = month == null
-        ? 'SUM(amps)'
-        : 'SUM(${DbHelper.effectiveAmpsParam(sub: 'subscribers')})';
-    // The `?` sits in the SELECT list, so it must be bound FIRST.
-    final List<dynamic> ampsArgs = month == null ? args : <dynamic>[month, ...args];
     final rows = await db.rawQuery(
-      "SELECT IFNULL(category,'standard') as cat, $ampsExpr as amps "
+      "SELECT IFNULL(category,'standard') as cat, SUM(amps) as amps "
       "FROM subscribers $where GROUP BY IFNULL(category,'standard')",
-      ampsArgs,
+      args,
     );
     final map = <String, double>{};
     for (final row in rows) {
@@ -1115,18 +1069,13 @@ class SubscriberRepository {
 
     }
     final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
-    // v43.1 — same month-effective amps rule as ampsByCategory above.
-    final String ampsExpr = month == null
-        ? 'SUM(amps)'
-        : 'SUM(${DbHelper.effectiveAmpsParam(sub: 'subscribers')})';
-    final List<dynamic> ampsArgs = month == null ? args : <dynamic>[month, ...args];
     final rows = await db.rawQuery(
       "SELECT IFNULL(branch_id, '${DbHelper.kMainBranchId}') as br, "
-      "IFNULL(category,'standard') as cat, $ampsExpr as amps "
+      "IFNULL(category,'standard') as cat, SUM(amps) as amps "
       "FROM subscribers $where "
       "GROUP BY IFNULL(branch_id, '${DbHelper.kMainBranchId}'), "
       "IFNULL(category,'standard')",
-      ampsArgs.isEmpty ? null : ampsArgs,
+      args.isEmpty ? null : args,
     );
     final map = <String, Map<String, double>>{};
     for (final row in rows) {
@@ -1202,111 +1151,5 @@ class SubscriberRepository {
           ),
         ) ??
         0;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Flash v43 (C5) — the TARIFF lock: an EXISTING price can no longer be changed
-// for a month that has already been invoiced.
-//
-// The bug being closed: `monthly_prices` is joined LIVE by every due/expected
-// query (`getByPaymentStatus`, `coverageBySubscriber`, `previousUnpaidMonths`,
-// the per-board counts, the reports). Editing the tariff of a month that already
-// carries receipts therefore silently RE-PRICES every subscriber already
-// invoiced in it: the receipt keeps its `price_snapshot`, while the derived due
-// moves under it — flipping settled rows to unpaid (or the reverse) in a closed
-// accounting month. Golden Rule: a month's money is fixed once it is invoiced.
-//
-// v43 §3.3 — the lock is DERIVED, never stored. A `locked`-style column on
-// `monthly_prices` would be reset account-wide on the next pull, which writes
-// `ConflictAlgorithm.replace` (delete + insert) from whatever an older device
-// pushed.
-//
-// Why an extension: `MonthlyPriceRepository` lives in `billing_repositories.dart`
-// (a different lane's file). An extension keeps the guard at the repository
-// choke point — below the UI, so hiding a button is never the control — without
-// editing that file. An instance member always wins over an extension member, so
-// folding this INTO the class later needs no change here.
-//
-// Deliberately narrow. Three writes stay byte-identical to today:
-//   * a month with NO valid receipt        -> unchanged (ordinary pricing),
-//   * creating a NEW price row             -> unchanged (a category priced later
-//     only ADDS a due; it never re-prices an invoice that was already issued),
-//   * re-writing the SAME value            -> unchanged, and load-bearing:
-//     `BillingController.setPrices` re-writes ALL THREE categories on every
-//     save, and a `start_date`-only edit is metadata, not money.
-// Only CHANGING an existing price in an invoiced month is refused.
-//
-// App layer only — exactly like every other [ValidationException] here. The sync
-// pull writes rows straight through `db.insert`, so a mirrored price row can
-// never be blocked (blocking it would wedge the pull for the whole account).
-extension MonthlyPriceInvoiceLock on MonthlyPriceRepository {
-  /// True when [month] already carries at least one VALID receipt — the
-  /// month-level half of the v43 invoice lock (the per-subscriber half is
-  /// `ReceiptRepository.hasValidReceipt`).
-  ///
-  /// `status = 'valid'` matches every other money query in this file, so a month
-  /// whose receipts were ALL reversed unlocks again — the reversal already
-  /// unwound that month's cash.
-  ///
-  /// [branchId] follows this file's convention: null = consolidated (any
-  /// branch); non-null matches that branch, with a legacy NULL `branch_id`
-  /// normalized to [DbHelper.kMainBranchId] so pre-multi-branch receipts still
-  /// lock the Main branch (`BranchController.writeBranchId` writes 'main').
-  Future<bool> monthHasAnyReceipt(String month, {String? branchId}) async {
-    final db = await DbHelper().database;
-    const main = DbHelper.kMainBranchId;
-    final clauses = <String>['month = ?', "status = 'valid'"];
-    final args = <dynamic>[month];
-    if (branchId != null) {
-      clauses.add("IFNULL(branch_id, '$main') = ?");
-      args.add(branchId);
-    }
-    final rows = await db.rawQuery(
-      'SELECT 1 FROM receipts WHERE ${clauses.join(' AND ')} LIMIT 1',
-      args,
-    );
-    return rows.isNotEmpty;
-  }
-
-  /// Throws `ValidationException('price_locked_invoiced')` when writing [item]
-  /// would CHANGE the tariff of an invoiced month. Silent no-op otherwise, so
-  /// every legitimate pricing write keeps working exactly as before.
-  ///
-  /// Compares against the row [item] would REPLACE — matched on the synthetic
-  /// `"<month>|<branchId>|<category>"` PK, which is precisely what
-  /// `ConflictAlgorithm.replace` overwrites — so per-category and per-branch
-  /// tariffs stay independent.
-  Future<void> assertPriceChangeAllowed(MonthlyPrice item) async {
-    final db = await DbHelper().database;
-    final existing = await db.query(
-      'monthly_prices',
-      columns: ['price_per_amp'],
-      where: 'id = ?',
-      whereArgs: [item.id],
-      limit: 1,
-    );
-    // No row yet for this (month, branch, category): creating a price is always
-    // allowed — it adds a due, it cannot rewrite an issued invoice.
-    if (existing.isEmpty) return;
-    final double current =
-        ((existing.first['price_per_amp'] as num?) ?? 0).toDouble();
-    // Identical re-write (incl. the all-categories save and start_date-only
-    // edits): not a price CHANGE, so nothing is locked.
-    if ((current - item.pricePerAmp).abs() < 0.000001) return;
-    if (await monthHasAnyReceipt(item.month, branchId: item.branchId)) {
-      throw ValidationException('price_locked_invoiced', arg: item.month);
-    }
-  }
-
-  /// Lock-aware drop-in for `MonthlyPriceRepository.insert`: same arguments,
-  /// same return (the sqflite row id), and identical behaviour whenever the
-  /// write is allowed. Call this from the pricing write paths
-  /// (`BillingController.setPrice` / `setPrices`); `insert` itself is left
-  /// unguarded on purpose so the sync-pull and restore paths keep writing the
-  /// server's rows unconditionally.
-  Future<int> insertGuarded(MonthlyPrice item) async {
-    await assertPriceChangeAllowed(item);
-    return insert(item);
   }
 }

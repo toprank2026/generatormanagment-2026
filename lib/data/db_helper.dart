@@ -34,7 +34,7 @@ class DbHelper {
     final String path = testPath ?? await _defaultPath();
     return await openDatabase(
       path,
-      version: 16,
+      version: 15,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -60,13 +60,6 @@ class DbHelper {
     'branches': 'id',
     // Settlements (v11) — accountant wallet settlement requests (synced).
     'settlements': 'id',
-    // Corrections (v16 / Flash v43) — the request + lifecycle document for a
-    // post-invoice change to a CLOSED billing month (audit trail).
-    'corrections': 'id',
-    // Financial adjustments (v16 / Flash v43) — the immutable signed delta a
-    // correction produces. APPEND-ONLY: written once, never updated, never
-    // deleted by ANY code path (there is deliberately no update/delete API).
-    'financial_adjustments': 'id',
   };
 
   /// Creates the change-capture outbox + AFTER INSERT/UPDATE/DELETE triggers so
@@ -338,93 +331,6 @@ class DbHelper {
       await _addColumn(db, 'subscribers', 'billing_start_month', 'TEXT');
       await _createV42Indexes(db);
     }
-    if (oldVersion < 16) {
-      // v16 (Flash v43): post-invoice CORRECTIONS + the append-only
-      // FINANCIAL_ADJUSTMENTS ledger.
-      //
-      // These are NEW TABLES, deliberately — NOT columns on `subscribers`,
-      // `receipts`, `monthly_prices` or `settlements`. `SyncService.pull`
-      // writes every mirrored row with `ConflictAlgorithm.replace`
-      // (= INSERT OR REPLACE = delete + insert), so a column that an OLDER
-      // device doesn't know about is absent from the row it pushes and would be
-      // RESET ACCOUNT-WIDE on every device's next pull — silently unlocking a
-      // closed month or erasing a correction. A whole entity, by contrast, is
-      // simply SKIPPED by a client that doesn't know it (`pk == null →
-      // continue`), so new tables are invisible to old devices instead of
-      // corrupting them. Lock state is likewise DERIVED (a valid receipt /
-      // an active settlement for the month), never stored.
-      //
-      // Both tables are nullable-everywhere and additive: no existing table is
-      // altered, no existing row is rewritten, and every figure the app shows
-      // today is byte-identical until an adjustment exists for that
-      // subscriber-month.
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS corrections (
-          id TEXT PRIMARY KEY,
-          subscriber_id TEXT,
-          month TEXT, -- the TARIFF/accounting month being corrected ('YYYY-MM')
-          branch_id TEXT,
-          accountant_id TEXT,
-          receipt_uuid TEXT, -- the invoice that locked the month (audit link)
-          settlement_id TEXT, -- the settlement that locked the month, if any
-          reason TEXT,
-          old_amps REAL,
-          new_amps REAL,
-          old_due REAL,
-          new_due REAL,
-          difference REAL, -- new_due - old_due (signed)
-          -- 'pending' | 'approved' | 'rejected' | 'refund_due' | 'completed'
-          status TEXT DEFAULT 'pending',
-          requested_by TEXT,
-          requested_at TEXT,
-          decided_by TEXT,
-          decided_at TEXT,
-          decision_note TEXT,
-          refund_paid_at TEXT, -- the PHYSICAL cash return: separate from the
-          refund_paid_by TEXT, -- approval, and separately recorded
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          updated_at TEXT
-        )
-      ''');
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS financial_adjustments (
-          id TEXT PRIMARY KEY,
-          correction_id TEXT,
-          subscriber_id TEXT,
-          month TEXT, -- the month whose money this delta belongs to
-          branch_id TEXT,
-          accountant_id TEXT,
-          -- 'correction_increase' | 'correction_decrease' | 'refund_return'
-          kind TEXT,
-          amount REAL,
-          method TEXT DEFAULT 'cash',
-          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-          created_by TEXT,
-          updated_at TEXT
-        )
-      ''');
-      // Create the v16 sync triggers (all other synced tables already have
-      // theirs → skipped). Same shape as the v11 settlements branch.
-      await _createSyncInfra(db);
-      await _createV43Indexes(db);
-    }
-  }
-
-  /// v43: indexes for the correction/adjustment lookups — the per
-  /// subscriber-month lock + correction list, the pending/refund_due queue, and
-  /// the per-month wallet fold (month + accountant). Idempotent
-  /// (`IF NOT EXISTS`), so it is safe to run from both `_onCreate` and
-  /// `_onUpgrade`.
-  Future<void> _createV43Indexes(Database db) async {
-    const stmts = [
-      'CREATE INDEX IF NOT EXISTS idx_corrections_sub_month ON corrections(subscriber_id, month)',
-      'CREATE INDEX IF NOT EXISTS idx_corrections_status ON corrections(status)',
-      'CREATE INDEX IF NOT EXISTS idx_adjustments_month_acct ON financial_adjustments(month, accountant_id)',
-      'CREATE INDEX IF NOT EXISTS idx_adjustments_sub_month ON financial_adjustments(subscriber_id, month)',
-    ];
-    for (final s in stmts) {
-      await db.execute(s);
-    }
   }
 
   /// v42: index for the subscriber activation filter (item 5). Idempotent, so
@@ -451,79 +357,6 @@ class DbHelper {
   /// `REPLACE(...,'T',' ')` normalises the two formats into one comparable key,
   /// and the `id` (UUID) tie-break is IDENTICAL on every device — so the order
   /// is now stable across devices, pulls, branch switches and views.
-  /// v43.1 — the amps that were in force for a given accounting MONTH.
-  ///
-  /// Approving a correction now WRITES the new amps onto the subscriber (so the
-  /// record reflects reality and every FUTURE month bills the corrected value).
-  /// But `subscribers.amps` is read LIVE by every money query, for every month,
-  /// so writing it alone would retroactively re-price the whole history and
-  /// re-open closed, fully-paid months. This expression freezes the past: for a
-  /// month at or before a correction, it returns that correction's `old_amps` —
-  /// the value the invoice was actually raised on.
-  ///
-  ///   month  > every correction  -> subscribers.amps      (the corrected value)
-  ///   month <= a correction      -> that correction's old_amps (as invoiced)
-  ///
-  /// It picks the EARLIEST correction whose month is >= the month being priced,
-  /// so a chain of corrections yields the right basis for every month between
-  /// them. Only DECIDED corrections count ('pending'/'rejected' move nothing).
-  ///
-  /// Takes NO bind parameter — it reads the month from the already-joined
-  /// `monthly_prices` alias — so it can be dropped into the existing raw SQL
-  /// without disturbing the positional-argument order those queries rely on.
-  static String effectiveAmps({String sub = 's', String price = 'mp'}) =>
-      "COALESCE((SELECT c.old_amps FROM corrections c "
-      "WHERE c.subscriber_id = $sub.id "
-      "AND c.status IN ('approved', 'refund_due', 'completed', 'carried_forward') "
-      "AND c.old_amps IS NOT NULL "
-      "AND c.month >= $price.month "
-      "ORDER BY c.month ASC, COALESCE(c.requested_at, '') ASC, c.id ASC LIMIT 1), "
-      "$sub.amps)";
-
-  /// v44 — the signed change to a subscriber's DUE for a month that comes from
-  /// DECIDED corrections, independent of amps:
-  ///
-  ///   + Σ `correction_increase` for (subscriber, month) — the customer owes
-  ///     the difference and is UNPAID until a receipt covers it;
-  ///   − Σ `credit_applied`     for (subscriber, month) — a decrease's credit
-  ///     carried forward INTO this month reduces what is owed.
-  ///
-  /// `correction_decrease` and `refund_return` contribute nothing here: the
-  /// customer stays paid at the invoiced due, and the credit lives on the
-  /// correction until it is refunded or applied. Like [effectiveAmps] it reads
-  /// the month from the joined `monthly_prices` alias and takes NO bind
-  /// parameter, so it drops into the existing raw SQL untouched.
-  ///
-  /// STATUS-AWARE (v44 review fix): a row counts only while its correction is
-  /// in the terminal state that row represents — an increase while `approved`,
-  /// a carried credit while `carried_forward`. The correction's status is
-  /// last-edit-wins across devices, so it is the single arbiter: an offline
-  /// race that appended BOTH a `refund_return` and a `credit_applied` for one
-  /// credit can never settle it twice. (The ledger stays append-only; the
-  /// join decides which rows are *in force*.)
-  static String correctionDueDelta({String sub = 's', String price = 'mp'}) =>
-      "COALESCE((SELECT SUM(CASE "
-      "WHEN a.kind = 'correction_increase' AND c.status = 'approved' "
-      "THEN COALESCE(a.amount, 0) "
-      "WHEN a.kind = 'credit_applied' AND c.status = 'carried_forward' "
-      "THEN -COALESCE(a.amount, 0) "
-      "ELSE 0 END) FROM financial_adjustments a "
-      "LEFT JOIN corrections c ON c.id = a.correction_id "
-      "WHERE a.subscriber_id = $sub.id AND a.month = $price.month), 0)";
-
-  /// The same rule for a query that has NO `monthly_prices` join: the month is
-  /// a BIND PARAMETER, so the caller must supply it (and, because the `?` sits
-  /// in the SELECT list, bind it FIRST — the convention the raw-SQL helpers in
-  /// this codebase already follow).
-  static String effectiveAmpsParam({String sub = 's'}) =>
-      "COALESCE((SELECT c.old_amps FROM corrections c "
-      "WHERE c.subscriber_id = $sub.id "
-      "AND c.status IN ('approved', 'refund_due', 'completed', 'carried_forward') "
-      "AND c.old_amps IS NOT NULL "
-      "AND c.month >= ? "
-      "ORDER BY c.month ASC, COALESCE(c.requested_at, '') ASC, c.id ASC LIMIT 1), "
-      "$sub.amps)";
-
   /// Display-only: no stored value is read differently and nothing is rewritten.
   static String creationOrder([String alias = '']) {
     final String a = alias.isEmpty ? '' : '$alias.';
@@ -725,73 +558,6 @@ class DbHelper {
       )
     ''');
 
-    // 10. Corrections (v16 / Flash v43): a post-invoice change to a CLOSED
-    //     billing month, as a first-class audit document with its own
-    //     lifecycle (pending → approved|rejected; a decrease then goes
-    //     approved → refund_due → completed once the cash is physically
-    //     returned). Deliberately a NEW TABLE and not columns on subscribers/
-    //     receipts/monthly_prices/settlements: `SyncService.pull` writes with
-    //     `ConflictAlgorithm.replace` (INSERT OR REPLACE = delete + insert), so
-    //     a column an older device doesn't know about is missing from the row
-    //     it pushes and gets RESET ACCOUNT-WIDE on the next pull — whereas an
-    //     unknown ENTITY is simply skipped by that device. Lock state itself is
-    //     DERIVED (valid receipt / active settlement for the month), never
-    //     stored. Keep this DDL byte-identical to the v16 `_onUpgrade` branch,
-    //     or fresh installs diverge from upgraded ones.
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS corrections (
-        id TEXT PRIMARY KEY,
-        subscriber_id TEXT,
-        month TEXT, -- the TARIFF/accounting month being corrected ('YYYY-MM')
-        branch_id TEXT,
-        accountant_id TEXT,
-        receipt_uuid TEXT, -- the invoice that locked the month (audit link)
-        settlement_id TEXT, -- the settlement that locked the month, if any
-        reason TEXT,
-        old_amps REAL,
-        new_amps REAL,
-        old_due REAL,
-        new_due REAL,
-        difference REAL, -- new_due - old_due (signed)
-        -- 'pending' | 'approved' | 'rejected' | 'refund_due' | 'completed'
-        status TEXT DEFAULT 'pending',
-        requested_by TEXT,
-        requested_at TEXT,
-        decided_by TEXT,
-        decided_at TEXT,
-        decision_note TEXT,
-        refund_paid_at TEXT, -- the PHYSICAL cash return: separate from the
-        refund_paid_by TEXT, -- approval, and separately recorded
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        updated_at TEXT
-      )
-    ''');
-
-    // 11. Financial adjustments (v16 / Flash v43): the immutable signed delta
-    //     an approved correction produces. APPEND-ONLY — written once, never
-    //     updated, never deleted by any code path — which is why the delta is
-    //     NOT a row in `receipts` (that would consume a real `receipt_no`, and
-    //     the status='valid' filter would either hide the delta from ~20 money
-    //     queries or print a phantom invoice). Folded into the wallet/revenue
-    //     aggregates only; never into paid/unpaid derivation or printing.
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS financial_adjustments (
-        id TEXT PRIMARY KEY,
-        correction_id TEXT,
-        subscriber_id TEXT,
-        month TEXT, -- the month whose money this delta belongs to
-        branch_id TEXT,
-        accountant_id TEXT,
-        -- 'correction_increase' | 'correction_decrease' | 'refund_return'
-        kind TEXT,
-        amount REAL,
-        method TEXT DEFAULT 'cash',
-        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-        created_by TEXT,
-        updated_at TEXT
-      )
-    ''');
-
     // Indexes
     await db.execute('CREATE INDEX idx_subscribers_name ON subscribers(name)');
     await db.execute('CREATE INDEX idx_receipts_month ON receipts(month)');
@@ -805,7 +571,6 @@ class DbHelper {
 
     await _createV8Indexes(db);
     await _createV42Indexes(db);
-    await _createV43Indexes(db);
     await _addUpdatedAtColumns(db);
     // v10 (Flash item 5): pricing start-day metadata.
     await _addColumn(db, 'monthly_prices', 'start_date', 'TEXT');

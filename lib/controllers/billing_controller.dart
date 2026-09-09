@@ -4,7 +4,6 @@ import 'package:generatormanagment/data/models/billing_models.dart';
 import 'package:generatormanagment/data/models/core_models.dart';
 import 'package:generatormanagment/data/repositories/billing_repositories.dart';
 import 'package:generatormanagment/data/repositories/core_repositories.dart';
-import 'package:generatormanagment/data/repositories/correction_repository.dart';
 import 'package:generatormanagment/data/repositories/settlement_repository.dart';
 import 'package:generatormanagment/controllers/auth_controller.dart';
 import 'package:generatormanagment/controllers/branch_controller.dart';
@@ -19,7 +18,6 @@ enum ReverseResult { ok, notAllowed, alreadyReversed, blockedSettled, error }
 
 class BillingController extends GetxController {
   final MonthlyPriceRepository _priceRepo = MonthlyPriceRepository();
-  final CorrectionRepository _correctionRepo = CorrectionRepository();
   final ReceiptRepository _receiptRepo = ReceiptRepository();
   final SettlementRepository _settleRepo = SettlementRepository();
   final BranchController _branch = Get.find();
@@ -83,10 +81,7 @@ class BillingController extends GetxController {
       branchId: _branch.writeBranchId,
       category: category,
     );
-    // v43: guarded write — refuses a re-price of an already-invoiced month
-    // (throws ValidationException('price_locked_invoiced')). Creating a price,
-    // or re-writing the identical value, is unaffected.
-    await _priceRepo.insertGuarded(mp);
+    await _priceRepo.insert(mp); // Insert or replace
     SyncController.poke(); // item 9
     await loadMonthPrice(selectedMonth.value);
     // R10: pricing changed → recompute the dashboard's Collected/Remaining now.
@@ -107,23 +102,14 @@ class BillingController extends GetxController {
       {String? startDate}) async {
     // v13: pricing is OWNER/admin-only — accountants cannot change prices.
     if (Get.find<AuthController>().isAccountant) return;
-    final rows = [
-      for (final entry in pricesByCategory.entries)
-        MonthlyPrice(
-          month: selectedMonth.value,
-          pricePerAmp: entry.value,
-          branchId: _branch.writeBranchId,
-          category: entry.key,
-          startDate: startDate, // Flash item 5 (metadata)
-        )
-    ];
-    // v43: validate EVERY category first, so a refusal on the 2nd row can never
-    // leave the 1st already re-priced (this save is meant to be atomic).
-    for (final r in rows) {
-      await _priceRepo.assertPriceChangeAllowed(r);
-    }
-    for (final r in rows) {
-      await _priceRepo.insert(r);
+    for (final entry in pricesByCategory.entries) {
+      await _priceRepo.insert(MonthlyPrice(
+        month: selectedMonth.value,
+        pricePerAmp: entry.value,
+        branchId: _branch.writeBranchId,
+        category: entry.key,
+        startDate: startDate, // Flash item 5 (metadata)
+      ));
     }
     SyncController.poke(); // item 9
     await loadMonthPrice(selectedMonth.value);
@@ -212,25 +198,7 @@ class BillingController extends GetxController {
         branchId: branchId, category: sub.category);
     if (mp == null) return 0.0; // No price set for this category/month
 
-    // v43.1 — price the month on the amps that were IN FORCE for it. Approving
-    // a correction writes the new amps onto the subscriber, so without this a
-    // past, already-invoiced month would be silently re-priced on the corrected
-    // value. Mirrors DbHelper.effectiveAmps used by every list/report query, so
-    // this figure and the lists can never disagree. Null = no decided
-    // correction covers the month -> the live (current) amps, as before.
-    final double? frozenAmps = await _correctionRepo.effectiveAmpsFor(
-      subscriberId: sub.id,
-      month: month,
-    );
-    // v44 — plus the signed change from DECIDED corrections: an approved
-    // increase makes the customer owe the difference (UNPAID until a receipt
-    // covers it); a credit carried forward INTO this month reduces it. Dart
-    // twin of DbHelper.correctionDueDelta, so lists and detail agree.
-    final double dueDelta = await _correctionRepo.dueDeltaFor(
-      subscriberId: sub.id,
-      month: month,
-    );
-    double totalDue = (frozenAmps ?? sub.amps) * mp.pricePerAmp + dueDelta;
+    double totalDue = sub.amps * mp.pricePerAmp;
 
     // 2. Subtract COVERAGE (this branch's receipts only). Coverage = cash paid
     //    PLUS any discount waived (P5), so a discounted FULL payment shows due 0.

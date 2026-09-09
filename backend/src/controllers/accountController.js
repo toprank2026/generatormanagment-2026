@@ -1,7 +1,6 @@
 'use strict';
 
 const bcrypt = require('bcryptjs');
-const { buildFrozenAmps } = require('../utils/frozenAmps');
 const SyncRecord = require('../models/SyncRecord');
 const User = require('../models/User');
 const asyncHandler = require('../utils/asyncHandler');
@@ -77,7 +76,7 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
   // (collected/expenses), applied in JS. monthly_prices is per-branch (its PK
   // is "<month>|<branchId>") so we match it by data.month + branch.
   const branchMatch = branchId ? { 'data.branch_id': branchId } : {};
-  const [priceRows, subscribers, receipts, expenses, lastUpload, boardsCount, circuitsCount, adjustmentRows, correctionRows] = await Promise.all([
+  const [priceRows, subscribers, receipts, expenses, lastUpload, boardsCount, circuitsCount] = await Promise.all([
     // Per-branch, per-category monthly prices (matched by data.month + branch;
     // legacy rows that predate per-branch pricing carry no branch_id and only
     // match consolidated). One row per category — we build a category→price map.
@@ -111,24 +110,6 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
     // Boards/circuits counts (branch-scoped).
     SyncRecord.countDocuments({ user: userId, entity: 'boards', deleted: false, ...branchMatch }),
     SyncRecord.countDocuments({ user: userId, entity: 'circuits', deleted: false, ...branchMatch }),
-    // v43 review fix: the approved-correction ledger for this month/branch. The
-    // app folds these into its collected/revenue figures, so the dashboard must
-    // too — otherwise /api/account/stats and the owner panel report a different
-    // monthly revenue and net profit than the device for the SAME month.
-    SyncRecord.find(
-      { user: userId, entity: 'financial_adjustments', deleted: false, 'data.month': month, ...branchMatch },
-      { data: 1 }
-    ),
-    // v44 review fix: the account's corrections — (a) their STATUS decides
-    // which ledger rows are in force, (b) a DECIDED one whose month >= the
-    // report month freezes the subscriber's amps on its old_amps (the mirror
-    // twin of DbHelper.effectiveAmps; without it the dashboard priced the
-    // corrected month on the LIVE applied amps and then added the increase
-    // again — double-counting every approved increase).
-    SyncRecord.find(
-      { user: userId, entity: 'corrections', deleted: false },
-      { data: 1, localId: 1 }
-    ),
   ]);
 
   // Per-branch, per-category price map keyed by "<branchKey>|<category>" where
@@ -203,40 +184,6 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
     }
   }
 
-  // v43 review fix — fold the approved-correction ledger into `collected`,
-  // using the SAME money rule as getWallet() and the app's local repositories:
-  //   correction_increase -> + amount   (the month owes more than it was invoiced)
-  //   refund_return       -> + amount   (already signed NEGATIVE by the writer)
-  //   correction_decrease -> 0          (a decrease may never drive money down;
-  //                                      it becomes a refund_due obligation, and
-  //                                      only the physical return moves cash)
-  // Scoped by the same accountant filter as the receipts above, so a
-  // per-accountant dashboard stays consistent with that accountant's wallet.
-  // v44 MONEY RULE: only the PHYSICAL cash return moves collected money. An
-  // approved INCREASE no longer credits anything here — the customer owes the
-  // difference and it arrives through a real receipt (which is already in
-  // `receipts` above). Same rule as the app's adjustmentTotal.
-  let adjustmentTotal = 0;
-  const frozen = buildFrozenAmps(correctionRows, month);
-  // v44 DUE RULE: + increases / − credits applied, per subscriber, folded into
-  // that subscriber's due below so paid/unpaid matches the app. STATUS-AWARE
-  // (review fix): a row counts only while its correction is in the terminal
-  // state it represents, so a double-close race can never settle twice.
-  const dueDeltaBySubscriber = new Map();
-  for (const row of adjustmentRows) {
-    const d = row.data || {};
-    const sid = d.subscriber_id;
-    const cst = frozen.statusOf(d.correction_id);
-    if (d.kind === 'refund_return' && cst === 'completed') {
-      if (inScope(d)) adjustmentTotal += num(d.amount);
-    } else if (d.kind === 'correction_increase' && cst === 'approved' && sid != null) {
-      dueDeltaBySubscriber.set(sid, (dueDeltaBySubscriber.get(sid) || 0) + num(d.amount));
-    } else if (d.kind === 'credit_applied' && cst === 'carried_forward' && sid != null) {
-      dueDeltaBySubscriber.set(sid, (dueDeltaBySubscriber.get(sid) || 0) - num(d.amount));
-    }
-  }
-  collected += adjustmentTotal;
-
   // v42 item 5: a subscriber belongs to a month's billing ONLY from the month it
   // was added onwards — the app's rule, mirrored here EXACTLY so the owner panel
   // and the app never disagree about the same month. Same COALESCE fallback
@@ -263,16 +210,13 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
   const paidByCategory = { gold: 0, standard: 0, commercial: 0 };
   for (const s of activeSubscribers) {
     const data = s.data || {};
-    // v44 review fix: the amps IN FORCE for this month (a decided correction
-    // at or after it freezes the basis on its old_amps), else the live value.
-    const amps = frozen.ampsFor(data.id || s.localId, num(data.amps));
+    const amps = num(data.amps);
     totalAmps += amps;
     // Price from the subscriber's OWN branch + category (consolidated view keeps
     // per-branch tariffs distinct). In single-branch mode all rows share one
     // branchKey so this is identical to the old per-category lookup.
     const catPrice = priceFor(data.branch_id, data.category);
-    // v44: + approved increases / − credits applied for this month.
-    const due = amps * catPrice + (dueDeltaBySubscriber.get(data.id || s.localId) || 0);
+    const due = amps * catPrice;
     expected += due;
     const coverage = coverageBySubscriber.get(data.id || s.localId) || 0;
     // v23 (§2.2): unpriced category → UNPAID (was: due=0 → coverage>=0 → paid,
@@ -443,11 +387,6 @@ const getMyRecent = asyncHandler(async (req, res) => {
  * substr(requested_at,1,7))`. The param is additive: a malformed value is
  * IGNORED (never an error) and an ABSENT one leaves the response byte-identical
  * to the all-time figures every not-yet-updated device still expects.
- *
- * v43 item F5: `collected(M)` additionally folds in the append-only
- * `financial_adjustments` ledger (approved corrections) for the same scope —
- * see the MONEY RULE comment in the body. The response SHAPE is unchanged, and
- * an account with no adjustments returns byte-identical figures to v42.
  */
 const getWallet = asyncHandler(async (req, res) => {
   const ownerId = effectiveOwnerId(req.user);
@@ -473,59 +412,6 @@ const getWallet = asyncHandler(async (req, res) => {
     const d = r.data || {};
     const method = (d.payment_method || 'cash') === 'card' ? 'card' : 'cash';
     collected[method] += Number(d.paid_amount) || 0;
-  }
-
-  // v43 (F5): fold the append-only `financial_adjustments` ledger into the
-  // COLLECTED side of the wallet — the mirror of what the app's
-  // SettlementRepository does locally, so the panel figure and the device figure
-  // can never disagree. A correction NEVER edits the original receipt (an
-  // invoice is a historical document) and never consumes a receipt_no; the delta
-  // lives only in this ledger, bucketed by the SAME tariff month
-  // (`data.month`) the receipt and the settlement use, so a correction can never
-  // move money between accounting months.
-  //
-  // THE MONEY RULE — contribution by `kind`:
-  //   correction_increase -> the row's `amount`. The corrected month owes MORE
-  //     than it was invoiced for, so that month's wallet RISES and an additional
-  //     settlement for the month becomes possible.
-  //   refund_return       -> the row's `amount`. The PHYSICAL cash return that
-  //     closes a `refund_due` correction, added exactly as recorded (the row
-  //     carries its own sign — it is the signed cash movement, written once).
-  //   correction_decrease -> NOTHING (0). A decrease must NEVER reduce the
-  //     wallet: the wallet may not be driven negative by a historical
-  //     correction. The decrease becomes a `refund_due` OBLIGATION on the
-  //     correction instead, and only the separately-recorded physical return
-  //     above ever moves money. Approval and the cash return are two distinct,
-  //     separately-recorded operations.
-  // Any other/unknown kind is ignored rather than guessed at.
-  //
-  // Scope: the same accountant scoping as the receipts above (an accountant sees
-  // only their own; an owner sees the whole mirror) and the same `deleted:false`
-  // convention. With `?month=` only that month's adjustments count (they carry
-  // the tariff month directly, like receipts — no legacy fallback is needed, the
-  // table is new and always stamped); WITHOUT it every adjustment counts, or the
-  // lifetime figure would disagree with the app's `wallet()`.
-  const adjFilter = { user: ownerId, entity: 'financial_adjustments', deleted: false };
-  if (acctId) adjFilter['data.accountant_id'] = acctId;
-  if (month) adjFilter['data.month'] = month;
-  const adjustments = await SyncRecord.find(adjFilter).lean();
-  // v44 review fix: STATUS-AWARE — the cash return counts only while its
-  // correction is `completed` (see buildFrozenAmps).
-  const corrRows = await SyncRecord.find(
-    { user: ownerId, entity: 'corrections', deleted: false },
-    { data: 1, localId: 1 }
-  ).lean();
-  const walletFrozen = buildFrozenAmps(corrRows, null);
-  for (const a of adjustments) {
-    const d = a.data || {};
-    // v44: ONLY the physical cash return moves the wallet. An increase is a
-    // receivable (the customer owes it) and reaches the wallet through a real
-    // receipt; a decrease/credit never moves cash here.
-    if (d.kind !== 'refund_return') continue;
-    if (walletFrozen.statusOf(d.correction_id) !== 'completed') continue;
-    // Same wallet bucketing as receipts/settlements: cash unless explicitly card.
-    const method = (d.method || 'cash') === 'card' ? 'card' : 'cash';
-    collected[method] += Number(d.amount) || 0;
   }
 
   const setFilter = { user: ownerId, entity: 'settlements', deleted: false, 'data.status': 'approved' };
@@ -660,7 +546,6 @@ const updateMyProfile = asyncHandler(async (req, res) => {
 });
 
 module.exports = {
-  buildFrozenAmps,
   getMyData,
   getMyStats,
   getMyRecent,
