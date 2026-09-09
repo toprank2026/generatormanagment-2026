@@ -17,6 +17,27 @@ class SyncRepository {
   /// Pulls this account's mirrored records (optionally only those updated after
   /// [since]). Returns the raw record maps: { entity, localId, deleted,
   /// updatedAt, data }.
+  /// v45 — ONE page of the mirror: every entity, ALL receipts (no month
+  /// scope), `limit` rows from `cursor`. Returns the records plus the
+  /// `nextCursor` to continue from (null when this was the last page).
+  Future<({List<Map<String, dynamic>> records, String? nextCursor})> pullPage({
+    required int limit,
+    String? cursor,
+  }) async {
+    final q = <String, String>{'limit': '$limit'};
+    if (cursor != null && cursor.isNotEmpty) q['cursor'] = cursor;
+    final res = await _api.get(ApiConfig.syncPull, query: q);
+    final list = (res is Map && res['records'] is List)
+        ? res['records'] as List
+        : const [];
+    final String? next =
+        (res is Map && res['nextCursor'] is String) ? res['nextCursor'] as String : null;
+    return (
+      records: list.whereType<Map>().map((e) => e.cast<String, dynamic>()).toList(),
+      nextCursor: (next == null || next.isEmpty) ? null : next,
+    );
+  }
+
   Future<List<Map<String, dynamic>>> pull(
       {String? since, String? receiptsMonth}) async {
     final q = <String, String>{};

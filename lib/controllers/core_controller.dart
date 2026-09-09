@@ -4,6 +4,7 @@ import 'package:generatormanagment/data/db_helper.dart';
 import 'package:generatormanagment/data/models/core_models.dart';
 import 'package:generatormanagment/data/repositories/billing_repositories.dart';
 import 'package:generatormanagment/data/repositories/core_repositories.dart';
+import 'package:generatormanagment/data/repositories/subscriber_history_repository.dart';
 import 'package:generatormanagment/data/repositories/settlement_repository.dart';
 import 'package:generatormanagment/controllers/billing_controller.dart';
 import 'package:generatormanagment/controllers/dashboard_controller.dart';
@@ -56,6 +57,11 @@ class CoreController extends GetxController {
   // and the month's per-branch category prices — so every list row can show
   // the amount still to collect, with zero per-row queries.
   final Map<String, double> _rowCoverage = <String, double>{};
+  // v45: per-row amps IN FORCE for the selected month (history).
+  final Map<String, double> _rowAmps = <String, double>{};
+  // v45 review: ids INACTIVE for the selected month (month-level delete).
+  final Set<String> _rowInactive = <String>{};
+  final SubscriberHistoryRepository _historyRepo = SubscriberHistoryRepository();
   final Map<String, Map<String, double>> _rowPricesByBranch =
       <String, Map<String, double>>{};
   // v27 item 1: total amps of the board whose subscriber list is showing.
@@ -74,6 +80,9 @@ class CoreController extends GetxController {
       final allBoards = await _boardRepo.getAll(branchId: _branchScope);
       final coverage = await _subscriberRepo.coverageBySubscriber(
           month: month, branchId: _branchScope);
+      final histAmps = await _historyRepo.effectiveAmpsBySubscriber(month);
+      final inactive = await _subscriberRepo.inactiveAtMonthIds(
+          month: month, branchId: _branchScope);
       final prices = await MonthlyPriceRepository().pricesForMonthByBranch(month);
       // v42 item 5: everything in scope minus everything active this month.
       final notYet = await _subscriberRepo.notYetActiveIds(
@@ -83,7 +92,10 @@ class CoreController extends GetxController {
         ..addAll(paid);
       notYetActiveIds
         ..clear()
-        ..addAll(notYet);
+        ..addAll(notYet)
+        // v45 review: a month-deactivated subscriber gets the same NEUTRAL
+        // treatment as a not-yet-active one (grey dot, no accusation).
+        ..addAll(inactive);
       circuitNames
         ..clear()
         ..addEntries(allCircuits.map((c) => MapEntry(c.id, c.name)));
@@ -93,6 +105,12 @@ class CoreController extends GetxController {
       _rowCoverage
         ..clear()
         ..addAll(coverage);
+      _rowAmps
+        ..clear()
+        ..addAll(histAmps);
+      _rowInactive
+        ..clear()
+        ..addAll(inactive);
       _rowPricesByBranch
         ..clear()
         ..addAll(prices);
@@ -110,7 +128,11 @@ class CoreController extends GetxController {
     final price = _rowPricesByBranch[branchKey]?[
         SubscriberCategory.normalize(sub.category)];
     if (price == null) return null;
-    final due = sub.amps * price - (_rowCoverage[sub.id] ?? 0);
+    // v45 review: a subscriber deactivated from this month onward is not part
+    // of its billing — no due line (the row renders like a not-yet-active one).
+    if (_rowInactive.contains(sub.id)) return null;
+    // v45: the amps in force for the selected month, else the live value.
+    final due = (_rowAmps[sub.id] ?? sub.amps) * price - (_rowCoverage[sub.id] ?? 0);
     return due < 0 ? 0 : due;
   }
 
@@ -587,9 +609,25 @@ class CoreController extends GetxController {
         (sub.amps != orig.amps ||
             SubscriberCategory.normalize(sub.category) !=
                 SubscriberCategory.normalize(orig.category))) {
-      if (await _billingEditLocked(sub)) {
+      // v45: an amps change applies from the selected month ONWARD, so a
+      // settled LATER month would be re-priced too — check the whole range.
+      if (await _billingEditLocked(sub,
+          atOrAfter: sub.amps != (orig.amps))) {
         throw ValidationException('edit_blocked_settled');
       }
+    }
+    // v45: an amps change applies from the SELECTED month onward. The history
+    // row for that month is written (plus, the first time, a baseline row that
+    // pins the previous value for every earlier month), so no earlier month is
+    // ever re-priced. `subscribers.amps` still holds the current value.
+    if (orig != null && sub.amps != orig.amps) {
+      final String month = Get.find<MonthController>().selectedMonth.value;
+      await _historyRepo.recordAmpsChange(
+        subscriberId: sub.id,
+        month: month,
+        previousAmps: orig.amps,
+        newAmps: sub.amps,
+      );
     }
     await _subscriberRepo.update(sub);
     loadSubscribers();
@@ -606,12 +644,23 @@ class CoreController extends GetxController {
   /// no-branch-clause scope query, so legacy NULL-branch receipts stay
   /// covered. Fail-OPEN (an edit is recoverable, unlike a delete): a guard
   /// error must not brick all editing.
-  Future<bool> _billingEditLocked(Subscriber sub) async {
+  ///
+  /// v45 review — [atOrAfter]: a v45 amps change or month-level deactivation
+  /// takes effect from the selected month ONWARD, so it also rewrites every
+  /// LATER month. Those two call sites must therefore refuse when ANY month
+  /// at-or-after the selected one is settled, not just the selected one
+  /// (otherwise: October settled, September selected, delete -> October is
+  /// silently emptied). The v37 lock keeps its exact original meaning
+  /// (`atOrAfter: false`).
+  Future<bool> _billingEditLocked(Subscriber sub,
+      {bool atOrAfter = false}) async {
     try {
       final month = Get.find<MonthController>().selectedMonth.value;
       final receipts = (await _guardReceiptRepo.validReceiptsForDeleteScope(
               subscriberId: sub.id))
-          .where((r) => r.month == month);
+          .where((r) => atOrAfter
+              ? r.month.compareTo(month) >= 0
+              : r.month == month);
       final cache = <String, String?>{};
       for (final r in receipts) {
         final acct = r.accountantId;
@@ -666,6 +715,7 @@ class CoreController extends GetxController {
     final bool circuitChanged = orig == null || sub.circuitId != orig.circuitId;
     if (circuitChanged &&
         await _subscriberRepo.isCircuitTaken(sub.circuitId,
+            activeInMonth: Get.find<MonthController>().selectedMonth.value,
             branchId: branch, exceptId: exceptId)) {
       throw ValidationException('circuit_in_use');
     }
@@ -674,7 +724,36 @@ class CoreController extends GetxController {
   /// v35 item 5: returns false (and deletes nothing) when the subscriber has
   /// receipts already inside a settlement (the −520,000 wallet incident).
   Future<bool> deleteSubscriber(String id) async {
-    if (await _deleteScopeSettlementLocked(subscriberId: id)) return false;
+    // v45: the lock is at the ACCOUNTING-MONTH level, never the subscriber.
+    //  1. the SELECTED month is settled for this subscriber -> refused
+    //     (October's settled data must stay exactly as it is);
+    //  2. otherwise, if some EARLIER month was settled -> the subscriber is
+    //     DEACTIVATED from the selected month onward (a history row), so
+    //     October keeps them and November+ no longer bill them;
+    //  3. no settled history at all -> hard delete, exactly as before.
+    final Subscriber? current = await _subscriberRepo.getById(id);
+    // v45 review — a deactivation from the selected month also empties every
+    // LATER month, so refuse when ANY month at-or-after it is settled.
+    if (current != null &&
+        await _billingEditLocked(current, atOrAfter: true)) {
+      throw ValidationException('delete_blocked_settled_month');
+    }
+    if (await _deleteScopeSettlementLocked(subscriberId: id)) {
+      if (current == null) return false;
+      final String month = Get.find<MonthController>().selectedMonth.value;
+      await _historyRepo.deactivateFrom(
+        subscriberId: id,
+        month: month,
+        currentAmps: current.amps,
+      );
+      // Keep the subscriber row itself (its earlier months depend on it);
+      // touch updated_at so the change syncs alongside the history row.
+      await _subscriberRepo.update(current);
+      loadSubscribers();
+      _refreshDashboard();
+      update();
+      return true;
+    }
     await _subscriberRepo.delete(id, accountantId: null);
     loadSubscribers();
     _refreshDashboard();

@@ -139,7 +139,8 @@ class _UserSwitchScreenState extends State<UserSwitchScreen> {
       ok = await doSwitch();
       if (ok) {
         if (reloadOwner && Get.isRegistered<SyncController>()) {
-          await Get.find<SyncController>().pull(silent: true);
+          // v45: after a wipe, restore EVERY month (paged), not one month.
+          await Get.find<SyncController>().initialSync(silent: true);
         }
         if (Get.isRegistered<SettlementController>()) {
           await Get.find<SettlementController>().load();

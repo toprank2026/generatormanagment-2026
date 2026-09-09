@@ -637,6 +637,11 @@ class _SubscriberDetailScreenState extends State<SubscriberDetailScreen> {
             backgroundColor: Colors.red,
             colorText: Colors.white,
           );
+        } on ValidationException catch (e) {
+          // v45 review: `delete_blocked_settled_month` carries the guidance
+          // ("select a later month"); the generic catch printed the raw key.
+          Get.snackbar('error'.tr, e.messageKey.tr,
+              backgroundColor: Colors.orange, colorText: Colors.white);
         } catch (e) {
           Get.snackbar('error'.tr, '$e',
               backgroundColor: Colors.redAccent, colorText: Colors.white);

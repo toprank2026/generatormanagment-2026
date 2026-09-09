@@ -76,7 +76,7 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
   // (collected/expenses), applied in JS. monthly_prices is per-branch (its PK
   // is "<month>|<branchId>") so we match it by data.month + branch.
   const branchMatch = branchId ? { 'data.branch_id': branchId } : {};
-  const [priceRows, subscribers, receipts, expenses, lastUpload, boardsCount, circuitsCount] = await Promise.all([
+  const [priceRows, subscribers, receipts, expenses, lastUpload, boardsCount, circuitsCount, historyRows] = await Promise.all([
     // Per-branch, per-category monthly prices (matched by data.month + branch;
     // legacy rows that predate per-branch pricing carry no branch_id and only
     // match consolidated). One row per category — we build a category→price map.
@@ -110,6 +110,12 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
     // Boards/circuits counts (branch-scoped).
     SyncRecord.countDocuments({ user: userId, entity: 'boards', deleted: false, ...branchMatch }),
     SyncRecord.countDocuments({ user: userId, entity: 'circuits', deleted: false, ...branchMatch }),
+    // v45: the mirrored amps / active-from-month history, so the panel prices
+    // each month on the amps that were IN FORCE for it (the app's rule).
+    SyncRecord.find(
+      { user: userId, entity: 'subscriber_history', deleted: false },
+      { data: 1 }
+    ),
   ]);
 
   // Per-branch, per-category price map keyed by "<branchKey>|<category>" where
@@ -190,8 +196,34 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
   // chain (billing_start_month -> created_at prefix -> always-include) and the
   // same receipts SAFETY VALVE (a subscriber holding a receipt in the month is
   // never excluded from it), so no existing mirrored record can be hidden.
+  // v45 — the history row IN FORCE for `month` per subscriber: the greatest
+  // `month <= report month` (tie-break updated_at, id), exactly like the
+  // app's DbHelper.effectiveAmps / activeAtMonth. No row => the subscriber's
+  // own amps / status apply (legacy rows keep their meaning).
+  const inForce = new Map();
+  for (const h of historyRows) {
+    const d = h.data || {};
+    const sid = d.subscriber_id != null ? String(d.subscriber_id) : '';
+    const m = String(d.month || '');
+    if (!sid || !m || m > month) continue;
+    const cur = inForce.get(sid);
+    const key = m + '|' + String(d.updated_at || '') + '|' + String(d.id || '');
+    if (!cur || key > cur.key) inForce.set(sid, { key, amps: d.amps, active: d.active });
+  }
+  const effectiveAmpsOf = (data, sid) => {
+    const h = inForce.get(String(sid));
+    if (h && h.amps != null && h.amps !== '' && Number.isFinite(Number(h.amps))) return Number(h.amps);
+    return num(data.amps);
+  };
+  const activeAtMonth = (sid) => {
+    const h = inForce.get(String(sid));
+    if (!h || h.active == null || h.active === '') return true;
+    return Number(h.active) !== 0;
+  };
+
   const activeInMonth = (data, sid) => {
     if (coverageBySubscriber.has(sid)) return true; // safety valve
+    if (!activeAtMonth(sid)) return false; // v45: deactivated from an earlier month
     const stamp = data.billing_start_month
       || String(data.created_at || '').replace('T', ' ').slice(0, 7)
       || '0000-00';
@@ -210,7 +242,8 @@ async function buildDashboard(userId, counts, month, accountantId = null, branch
   const paidByCategory = { gold: 0, standard: 0, commercial: 0 };
   for (const s of activeSubscribers) {
     const data = s.data || {};
-    const amps = num(data.amps);
+    // v45: the amps in force for THIS month (history), else the live value.
+    const amps = effectiveAmpsOf(data, data.id || s.localId);
     totalAmps += amps;
     // Price from the subscriber's OWN branch + category (consolidated view keeps
     // per-branch tariffs distinct). In single-branch mode all rows share one

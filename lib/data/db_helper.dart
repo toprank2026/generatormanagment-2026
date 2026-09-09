@@ -34,7 +34,7 @@ class DbHelper {
     final String path = testPath ?? await _defaultPath();
     return await openDatabase(
       path,
-      version: 15,
+      version: 16,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
@@ -60,6 +60,8 @@ class DbHelper {
     'branches': 'id',
     // Settlements (v11) — accountant wallet settlement requests (synced).
     'settlements': 'id',
+    // v45: effective-dated amps / active-from-month history (synced).
+    'subscriber_history': 'id',
   };
 
   /// Creates the change-capture outbox + AFTER INSERT/UPDATE/DELETE triggers so
@@ -331,6 +333,33 @@ class DbHelper {
       await _addColumn(db, 'subscribers', 'billing_start_month', 'TEXT');
       await _createV42Indexes(db);
     }
+    if (oldVersion < 16) {
+      // v16 (Flash v45): the subscriber amps / active-from-month history. A NEW
+      // TABLE — see the CLAUDE.md gotcha on why never a column. Same DDL as in
+      // _onCreate; the sync infra call adds this table's outbox triggers
+      // (idempotent, the v11 `settlements` precedent).
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS subscriber_history (
+          id TEXT PRIMARY KEY,
+          subscriber_id TEXT NOT NULL,
+          month TEXT NOT NULL,
+          amps REAL,
+          active INTEGER DEFAULT 1,
+          created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+          updated_at TEXT
+        )
+      ''');
+      await _createSyncInfra(db);
+      await _createV45Indexes(db);
+    }
+  }
+
+  /// v45: idempotent index for the history lookups (subscriber, month).
+  static Future<void> _createV45Indexes(Database db) async {
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_subhist_sub_month '
+      'ON subscriber_history(subscriber_id, month)',
+    );
   }
 
   /// v42: index for the subscriber activation filter (item 5). Idempotent, so
@@ -363,6 +392,48 @@ class DbHelper {
     return "COALESCE(NULLIF(REPLACE(${a}created_at, 'T', ' '), ''), "
         "'0000-00-00 00:00:00') ASC, ${a}id ASC";
   }
+
+  /// v45 — the amps IN FORCE for the month being priced: the `subscriber_history`
+  /// row with the greatest `month <= mp.month` (tie-break `updated_at`, `id`),
+  /// else the subscriber's own `amps`. Reads the month from the joined
+  /// `monthly_prices` alias, so it takes NO bind parameter and drops into the
+  /// existing raw SQL without disturbing positional-argument order.
+  ///
+  /// This is what makes an amps change apply from the selected month ONWARD:
+  /// earlier months keep the row that was in force for them (or the baseline
+  /// written on the first change), so history is never re-priced.
+  static String effectiveAmps({String sub = 's', String price = 'mp'}) =>
+      "COALESCE((SELECT h.amps FROM subscriber_history h "
+      "WHERE h.subscriber_id = $sub.id AND h.amps IS NOT NULL "
+      "AND h.month <= $price.month "
+      "ORDER BY h.month DESC, COALESCE(h.updated_at, '') DESC, h.id DESC "
+      "LIMIT 1), $sub.amps)";
+
+  /// Same rule for a query with NO `monthly_prices` join: the month is a bind
+  /// parameter (`?`) — bind it FIRST when the expression sits in the SELECT
+  /// list (the raw-SQL convention this codebase follows).
+  static String effectiveAmpsParam({String sub = 's'}) =>
+      "COALESCE((SELECT h.amps FROM subscriber_history h "
+      "WHERE h.subscriber_id = $sub.id AND h.amps IS NOT NULL "
+      "AND h.month <= ? "
+      "ORDER BY h.month DESC, COALESCE(h.updated_at, '') DESC, h.id DESC "
+      "LIMIT 1), $sub.amps)";
+
+  /// v45 — true unless the history row in force for the month says the
+  /// subscriber was DEACTIVATED from an earlier-or-equal month (`active = 0`).
+  /// Month-level "delete": October keeps the subscriber, November+ do not.
+  static String activeAtMonth({String sub = 's', String price = 'mp'}) =>
+      "COALESCE((SELECT h.active FROM subscriber_history h "
+      "WHERE h.subscriber_id = $sub.id AND h.month <= $price.month "
+      "ORDER BY h.month DESC, COALESCE(h.updated_at, '') DESC, h.id DESC "
+      "LIMIT 1), 1) <> 0";
+
+  /// Bind-parameter twin of [activeAtMonth] (month as `?`).
+  static String activeAtMonthParam({String sub = 's'}) =>
+      "COALESCE((SELECT h.active FROM subscriber_history h "
+      "WHERE h.subscriber_id = $sub.id AND h.month <= ? "
+      "ORDER BY h.month DESC, COALESCE(h.updated_at, '') DESC, h.id DESC "
+      "LIMIT 1), 1) <> 0";
 
   Future<String> _defaultPath() async {
     Directory documentsDirectory = await getApplicationDocumentsDirectory();
@@ -565,12 +636,29 @@ class DbHelper {
       'CREATE INDEX idx_receipts_subscriber ON receipts(subscriber_id)',
     );
 
+    // v45 — effective-dated subscriber amps / active-from-month history.
+    // A NEW TABLE (never a column on `subscribers`): the value in force for a
+    // month is the row with the greatest `month <= that month`; with no rows
+    // the subscriber's own amps/status apply, so legacy data keeps its meaning.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS subscriber_history (
+        id TEXT PRIMARY KEY,
+        subscriber_id TEXT NOT NULL,
+        month TEXT NOT NULL,           -- effective FROM this 'YYYY-MM' onward
+        amps REAL,                     -- amps in force from `month`
+        active INTEGER DEFAULT 1,      -- 0 = deactivated from `month` onward
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT
+      )
+    ''');
+
     // Sync change-capture (outbox + triggers) — MUST run before the v8 indexes,
     // one of which is on sync_outbox.
     await _createSyncInfra(db);
 
     await _createV8Indexes(db);
     await _createV42Indexes(db);
+    await _createV45Indexes(db);
     await _addUpdatedAtColumns(db);
     // v10 (Flash item 5): pricing start-day metadata.
     await _addColumn(db, 'monthly_prices', 'start_date', 'TEXT');

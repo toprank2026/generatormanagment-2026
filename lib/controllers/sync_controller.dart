@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:generatormanagment/controllers/auth_controller.dart';
+import 'package:generatormanagment/core/session_cache.dart';
 import 'package:generatormanagment/controllers/billing_controller.dart';
 import 'package:generatormanagment/controllers/branch_controller.dart';
 import 'package:generatormanagment/controllers/core_controller.dart';
@@ -91,7 +92,12 @@ class SyncController extends GetxController {
     super.onReady();
     refreshPending();
     _netSub = _net.onStatusChange.listen((online) {
-      if (online) maybeAutoSync();
+      if (online) {
+        maybeAutoSync();
+        // v45: a device that booted offline, or whose first restore was
+        // interrupted, is restored as soon as connectivity returns.
+        _resumeInitialSyncIfNeeded();
+      }
     });
     // Periodic "sync new data" heartbeat.
     _timer = Timer.periodic(const Duration(seconds: 30), (_) => maybeAutoSync());
@@ -104,6 +110,18 @@ class SyncController extends GetxController {
       _monthWorker = ever(Get.find<MonthController>().selectedMonth, (_) {
         if (_loggedIn) pull(silent: true);
       });
+    }
+  }
+
+  /// v45 — re-run the full restore when it never completed on this device
+  /// (the persisted flag is set only after EVERY page landed).
+  Future<void> _resumeInitialSyncIfNeeded() async {
+    try {
+      if (!_loggedIn) return;
+      if (await SessionCache().getInitialSyncDone()) return;
+      await initialSync(silent: true);
+    } catch (e) {
+      Log.w('resume initial sync skipped: $e');
     }
   }
 
@@ -276,6 +294,104 @@ class SyncController extends GetxController {
   /// pending local changes are pushed first so they aren't lost, then the server
   /// copy is applied (server wins). Used by the dashboard "update" button and
   /// after clearing local data / signing in on a new device.
+  /// v45 — the INITIAL / FULL sync for a new or empty device: every entity
+  /// and ALL receipts, paged, under the blocking overlay, with retries — and
+  /// it WAITS for an in-flight heartbeat instead of silently returning (the
+  /// post-login pull used to be skipped whenever `isSyncing` happened to be
+  /// true, leaving the device signed in with an empty database). Used after
+  /// login, by the restore flows, and by bootstrap() when the local DB is
+  /// empty. The heartbeat's month-scoped pull is untouched.
+  Future<bool> initialSync({bool silent = false}) async {
+    if (!_canSync) return false;
+    // Wait (bounded) for any running push/pull rather than giving up.
+    for (int i = 0; i < 40 && (isPulling.value || isSyncing.value); i++) {
+      await Future.delayed(const Duration(milliseconds: 250));
+    }
+    if (isPulling.value || isSyncing.value) return false;
+    // v45 review — SINGLE-FLIGHT: while we waited, another caller may have
+    // completed the restore (a connectivity burst queues several of these).
+    // Re-read the persisted flag and skip rather than walking the mirror again.
+    final bool emptyNow = await _sync.isLocalEmpty();
+    if (!emptyNow && await SessionCache().getInitialSyncDone()) return true;
+    // Claim the slot BEFORE the online await (review: a check-then-await gap
+    // let a second pull start in between).
+    isPulling.value = true;
+    if (!await _net.isOnline()) {
+      isPulling.value = false;
+      return false;
+    }
+    bool ok = false;
+    try {
+      if (!silent) SyncProgress.show('initial_sync'.tr);
+      await _purgeAccountantForbiddenRows();
+      // 🚨 v45 review — A FAILED PUSH MUST ABORT THE RESTORE on a device that
+      // still holds data. `pullFull()` applies the mirror with
+      // ConflictAlgorithm.replace (server wins) and does NOT clear the
+      // pre-existing outbox rows, so pulling after a failed push overwrites
+      // every unpushed local edit AND then re-pushes the reverted row — the
+      // edit is lost on every device. This is exactly why the pre-v45 `pull()`
+      // and `switchBranch` keep the push inside the same try. An EMPTY device
+      // is the one safe exception: it has nothing to lose and is the
+      // new-device case this whole path exists for.
+      bool pushFailed = false;
+      try {
+        await _sync.push();
+      } catch (e) {
+        pushFailed = true;
+        if (emptyNow) {
+          Log.w('initialSync: push failed on an EMPTY device, restoring: $e');
+        } else {
+          Log.e('initialSync: push failed — restore ABORTED to protect '
+              'unsynced local edits', e);
+        }
+      }
+      // Belt and braces: even a "successful" push that left rows behind means
+      // local work is not safe on the server yet.
+      if (!emptyNow &&
+          (pushFailed || await _sync.pendingCount() > 0)) {
+        return false; // flag stays unset -> the resume path retries later
+      }
+      for (int attempt = 1; attempt <= 3 && !ok; attempt++) {
+        try {
+          _lastPulledCount = await _sync.pullFull();
+          ok = true;
+        } catch (e) {
+          Log.e('initialSync attempt $attempt failed', e);
+          if (attempt < 3) await Future.delayed(Duration(seconds: 2 * attempt));
+        }
+      }
+      if (ok) {
+        lastPullAt.value = DateTime.now().toIso8601String();
+        // Re-establish the branch context on the restored data (review: the
+        // branch was resolved BEFORE the sync and never refreshed). An
+        // accountant is confined to its assigned branch; an owner keeps the
+        // current selection.
+        try {
+          if (Get.isRegistered<BranchController>() &&
+              Get.isRegistered<AuthController>()) {
+            final acc = Get.find<AuthController>().account.value;
+            final String? target = acc?.role == 'accountant'
+                ? acc?.branchId
+                : Get.find<BranchController>().currentBranch.value?.id;
+            await Get.find<BranchController>().reloadAndActivate(target);
+          }
+        } catch (e) {
+          Log.w('initialSync: branch re-activation skipped: $e');
+        }
+        await _reloadAppData();
+      }
+    } finally {
+      if (!silent) SyncProgress.hide();
+      isPulling.value = false;
+      await refreshPending();
+      if (!silent) {
+        Get.snackbar('sync'.tr,
+            ok ? '${'pulled_records'.tr}: $_lastPulledCount' : 'sync_failed'.tr);
+      }
+    }
+    return ok;
+  }
+
   Future<void> pull({bool silent = false}) async {
     // Offline-only mode: pull is disabled by the active plan — do nothing.
     if (!_canSync) return;
@@ -364,10 +480,10 @@ class SyncController extends GetxController {
       await _sync.deleteLocalData();
       SyncProgress.update('branch_switch_pulling'.tr);
       try {
-        await _sync.pull(receiptsMonth: _receiptsMonth);
+        await _sync.pullFull(); // v45: a restore needs EVERY month
       } catch (_) {
         // One retry so a transient failure doesn't strand an empty DB.
-        await _sync.pull(receiptsMonth: _receiptsMonth);
+        await _sync.pullFull(); // v45: a restore needs EVERY month
       }
       lastPullAt.value = DateTime.now().toIso8601String();
       // 4. Re-establish branches and activate the selected one (fires every

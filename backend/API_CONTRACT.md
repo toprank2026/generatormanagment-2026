@@ -270,11 +270,12 @@ stays the source of truth; the per-account mirror is keyed by
 **Authorization (new in Phase-1 hardening):**
 - `entity` is whitelisted against the synced tables (`subscribers`, `boards`,
   `circuits`, `receipts`, `refunds`, `expenses`, `monthly_prices`, `branches`,
-  `accountants`, `settlements`); any other value → `400 code=BAD_ENTITY`.
+  `accountants`, `settlements`, **`subscriber_history`** (v45)); any other value → `400 code=BAD_ENTITY`.
 - For an **accountant** caller the entity is permission-gated, mirroring the app
   (`lib/core/permissions.dart`): `subscribers→subscribers`, `boards`/`circuits→
   boards`, `monthly_prices→prices`, `expenses→expenses`; `receipts`/`refunds`/
-  `settlements` are **always allowed** (core accountant work); `branches`/
+  `settlements` are **always allowed** (core accountant work); `subscriber_history`
+  needs the `subscribers` permission (v45); `branches`/
   `accountants` are **owner-only**. A missing permission →
   `403 code=PERMISSION_DENIED`; an owner-only entity → `403 code=ENTITY_FORBIDDEN`.
 - A **branch-confined** accountant (has a `branchId`) may only write rows in its
@@ -326,6 +327,21 @@ Returns the account's mirror rows updated after `since` (omit for a full
 restore). A **branch-confined accountant** receives only its own branch's rows
 plus the branch-agnostic identity tables (`branches`, `accountants`) and any
 legacy rows that carry no `branch_id`; owners/admins receive everything.
+
+**Flash v45 — optional paging for the full restore.** `limit` (1..1000) turns the
+response into ONE page walked by ascending `_id` (stable and unique, unlike
+`updatedAt`); pass the returned **`nextCursor`** back as `cursor` until it is
+`null`. Every entity is included and receipts are NOT month-scoped on this
+path — it is what `SyncService.pullFull()` uses after login, on a branch
+switch, after delete-local-data, and from `bootstrap()` when a signed-in
+device's local DB is empty, so a large account never has to fit one response
+inside the client's 20 s timeout. **Without `limit` the response is
+byte-identical to before** (no `nextCursor` key). A malformed cursor →
+`400 code=BAD_CURSOR`.
+```jsonc
+// GET /api/sync/pull?limit=500&cursor=<last _id>
+{ "records": [ ... ], "nextCursor": "66f1...c2" | null }
+```
 
 Optional **`receiptsMonth=YYYY-MM`** (new in Flash v11): when present, ONLY the
 `receipts` entity is restricted to rows whose `data.month` equals it — **every

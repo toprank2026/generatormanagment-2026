@@ -21,6 +21,9 @@ const SYNCED_ENTITIES = new Set([
   'branches',
   'accountants',
   'settlements',
+  // v45: effective-dated subscriber amps / active-from-month history (a NEW
+  // table on the device — never a column on `subscribers`).
+  'subscriber_history',
 ]);
 
 /**
@@ -44,6 +47,8 @@ const ENTITY_PERMISSION = {
   // branch-confined accountant, so a settlement request cannot be forged for
   // another branch/accountant.
   settlements: null,
+  // v45: writing amps history is the same right as editing the subscriber.
+  subscriber_history: 'subscribers',
   branches: false,
   accountants: false,
 };
@@ -273,7 +278,40 @@ const pull = asyncHandler(async (req, res) => {
     ];
   }
 
-  const docs = await SyncRecord.find(filter).sort({ updatedAt: 1 });
+  // v45 (new-device sync): OPTIONAL paging. Without `limit` the response is
+  // byte-identical to before (every record, sorted by updatedAt). With
+  // `limit` (1..1000) the page is walked by ascending `_id` — stable and
+  // unique, unlike `updatedAt` — and `nextCursor` (the last `_id`) is returned
+  // while more pages exist. A large account's full restore therefore never
+  // has to fit one response inside the client's 20 s timeout.
+  const rawLimit = Number(req.query.limit);
+  const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 1000) : 0;
+  if (limit) {
+    const cursor = String(req.query.cursor || '').trim();
+    if (cursor) {
+      if (!/^[0-9a-fA-F]{24}$/.test(cursor)) {
+        throw new HttpError(400, 'invalid cursor', 'BAD_CURSOR');
+      }
+      filter._id = { $gt: cursor };
+    }
+    const page = await SyncRecord.find(filter).sort({ _id: 1 }).limit(limit + 1).lean();
+    const more = page.length > limit;
+    const docsPage = more ? page.slice(0, limit) : page;
+    const records = docsPage.map((d) => ({
+      entity: d.entity,
+      localId: d.localId,
+      deleted: d.deleted,
+      updatedAt: d.updatedAt ? d.updatedAt.toISOString() : null,
+      data: d.data,
+    }));
+    res.status(200).json({
+      records,
+      nextCursor: more ? String(docsPage[docsPage.length - 1]._id) : null,
+    });
+    return;
+  }
+
+  const docs = await SyncRecord.find(filter).sort({ updatedAt: 1 }).lean();
   const records = docs.map((d) => ({
     entity: d.entity,
     localId: d.localId,

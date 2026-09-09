@@ -528,6 +528,12 @@ class Messages extends Translations {
       'pulling': 'Updating…',
       'pulled_records': 'Records updated',
       'sync_updating': 'Updating data…',
+      'initial_sync': 'Restoring your data from the server…',
+      'amps_effective_from': 'New amps apply from this month onward',
+      'delete_blocked_settled_month':
+          'This month is settled for this subscriber, so it cannot be deleted for this month. Select a later month to deactivate the subscriber from it.',
+      'subscriber_deactivated_from':
+          'Subscriber deactivated from this month onward; earlier months are unchanged.',
       'sync_uploading': 'Uploading data…',
       'branch_switch_saving': 'Saving local changes…',
       'branch_switch_clearing': 'Clearing local data…',
@@ -1165,6 +1171,12 @@ class Messages extends Translations {
       'pulling': 'جاري التحديث…',
       'pulled_records': 'تم تحديث السجلات',
       'sync_updating': 'جاري تحديث البيانات…',
+      'initial_sync': 'جاري استعادة بياناتك من الخادم…',
+      'amps_effective_from': 'الأمبير الجديد يسري من هذا الشهر فصاعداً',
+      'delete_blocked_settled_month':
+          'هذا الشهر مسوّى لهذا المشترك، فلا يمكن حذفه لهذا الشهر. اختر شهراً لاحقاً لإيقاف المشترك ابتداءً منه.',
+      'subscriber_deactivated_from':
+          'تم إيقاف المشترك ابتداءً من هذا الشهر؛ الأشهر السابقة لم تتغير.',
       'sync_uploading': 'جاري رفع البيانات…',
       'branch_switch_saving': 'حفظ التغييرات المحلية…',
       'branch_switch_clearing': 'مسح البيانات المحلية…',

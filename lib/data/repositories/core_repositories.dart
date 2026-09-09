@@ -356,10 +356,18 @@ class SubscriberRepository {
   /// [exceptId]) in the same branch? Branch-scoped so a circuit can be reused
   /// across branches but is exclusive within one.
   Future<bool> isCircuitTaken(String circuitId,
-      {String? branchId, String? exceptId}) async {
+      {String? branchId, String? exceptId, String? activeInMonth}) async {
     final db = await _dbHelper.database;
+    // v45 review: a subscriber deactivated from [activeInMonth] onward no
+    // longer occupies the socket — otherwise a month-level delete could never
+    // be followed by a new customer on the same circuit. Omitting the month
+    // keeps the pre-v45 behaviour byte-for-byte.
     final clauses = <String>['circuit_id = ?', "status = 'active'"];
     final args = <dynamic>[circuitId];
+    if (activeInMonth != null) {
+      clauses.add(DbHelper.activeAtMonthParam(sub: 'subscribers'));
+      args.add(activeInMonth);
+    }
     if (branchId != null) {
       clauses.add("IFNULL(branch_id, '${DbHelper.kMainBranchId}') = ?");
       args.add(branchId);
@@ -401,10 +409,15 @@ class SubscriberRepository {
 
   /// Circuit ids in [branchId] that already have an active subscriber — used to
   /// grey-out/hide taken sockets in the add/edit picker (R5).
-  Future<Set<String>> takenCircuitIds({String? branchId}) async {
+  Future<Set<String>> takenCircuitIds(
+      {String? branchId, String? activeInMonth}) async {
     final db = await _dbHelper.database;
     final clauses = <String>["status = 'active'"];
     final args = <dynamic>[];
+    if (activeInMonth != null) {
+      clauses.add(DbHelper.activeAtMonthParam(sub: 'subscribers'));
+      args.add(activeInMonth);
+    }
     if (branchId != null) {
       clauses.add("IFNULL(branch_id, '${DbHelper.kMainBranchId}') = ?");
       args.add(branchId);
@@ -620,6 +633,16 @@ class SubscriberRepository {
       "OR r.subscriber_id IS NOT NULL)",
     );
     args.add(month);
+    // v45: a subscriber deactivated from an earlier-or-equal month is not part
+    // of this month's billing (month-level delete). No bind parameter: the
+    // predicate reads the joined `mp.month`, so the arg order above holds.
+    //
+    // Review fix — OR'd with the receipt safety valve, exactly like the
+    // activation predicate above: a subscriber who actually holds a valid
+    // receipt in this month must stay visible in it, or an older client that
+    // billed them would make them vanish from BOTH the paid and unpaid lists.
+    outerScopes.add(
+        "AND (${DbHelper.activeAtMonth()} OR r.subscriber_id IS NOT NULL)");
     final String sql =
         """
       FROM subscribers s
@@ -635,7 +658,7 @@ class SubscriberRepository {
         ON mp.month = ?
         AND mp.category = IFNULL(s.category, 'standard')
         AND IFNULL(mp.branch_id, '$main') = IFNULL(s.branch_id, '$main')
-      WHERE ${isPaid ? "mp.price_per_amp IS NOT NULL AND (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) >= (s.amps * mp.price_per_amp)" : "(mp.price_per_amp IS NULL OR (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) < (s.amps * mp.price_per_amp))"} ${outerScopes.join(' ')}
+      WHERE ${isPaid ? "mp.price_per_amp IS NOT NULL AND (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) >= (${DbHelper.effectiveAmps()} * mp.price_per_amp)" : "(mp.price_per_amp IS NULL OR (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0)) < (${DbHelper.effectiveAmps()} * mp.price_per_amp))"} ${outerScopes.join(' ')}
     """;
     return (sql: sql, args: args);
   }
@@ -725,6 +748,31 @@ class SubscriberRepository {
   /// Mirrors the safety valve of [_paymentStatusFrom]: a subscriber holding a
   /// valid receipt in [month] is NEVER reported as inactive, so an existing
   /// record can never be mislabelled.
+  /// v45 review — ids DEACTIVATED for [month] (a month-level delete taking
+  /// effect at or before it) and holding no valid receipt in it. The list
+  /// renders them like a not-yet-active subscriber: neutral dot, no due.
+  Future<Set<String>> inactiveAtMonthIds({
+    required String month,
+    String? branchId,
+  }) async {
+    final db = await _dbHelper.database;
+    final clauses = <String>[
+      'NOT (${DbHelper.activeAtMonthParam(sub: 'subscribers')})',
+      "id NOT IN (SELECT subscriber_id FROM receipts "
+          "WHERE month = ? AND status = 'valid' AND subscriber_id IS NOT NULL)",
+    ];
+    final args = <dynamic>[month, month];
+    if (branchId != null) {
+      clauses.add('branch_id = ?');
+      args.add(branchId);
+    }
+    final rows = await db.rawQuery(
+      'SELECT id FROM subscribers WHERE ${clauses.join(' AND ')}',
+      args,
+    );
+    return rows.map((r) => r['id'] as String).toSet();
+  }
+
   Future<Set<String>> notYetActiveIds({
     required String month,
     String? branchId,
@@ -783,7 +831,7 @@ class SubscriberRepository {
     args.addAll([subscriberId, limit]);
     final rows = await db.rawQuery("""
       SELECT mp.month AS month,
-             (s.amps * mp.price_per_amp) AS due,
+             (${DbHelper.effectiveAmps()} * mp.price_per_amp) AS due,
              COALESCE(r.cov, 0) AS coverage
       FROM subscribers s
       JOIN monthly_prices mp
@@ -800,7 +848,7 @@ class SubscriberRepository {
         GROUP BY month
       ) r ON r.month = mp.month
       WHERE s.id = ?
-        AND (s.amps * mp.price_per_amp) - COALESCE(r.cov, 0) > 0
+        AND (${DbHelper.effectiveAmps()} * mp.price_per_amp) - COALESCE(r.cov, 0) > 0
         -- v42 review fix — NEVER accuse a paid-up subscriber. `SyncController`
         -- pulls receipts MONTH-SCOPED (`receiptsMonth`), so a device that has
         -- not held a past month's receipts locally sees zero coverage for it and
@@ -846,7 +894,11 @@ class SubscriberRepository {
     final String activation =
         "(COALESCE(s.billing_start_month, "
         "substr(REPLACE(s.created_at, 'T', ' '), 1, 7), '0000-00') <= ? "
-        "OR r.subscriber_id IS NOT NULL)";
+        "OR r.subscriber_id IS NOT NULL) "
+        // v45 review: the board badges must honour the month-level delete too,
+        // or a deactivated subscriber counts UNPAID on every later month and
+        // the badge never clears. Same safety valve, no new bind parameter.
+        "AND (${DbHelper.activeAtMonth()} OR r.subscriber_id IS NOT NULL)";
     final String outerScope = branchId == null
         ? 'WHERE $activation'
         : 'WHERE s.branch_id = ? AND $activation';
@@ -857,7 +909,7 @@ class SubscriberRepository {
              COUNT(*) AS total,
              SUM(CASE WHEN mp.price_per_amp IS NOT NULL
                        AND (COALESCE(r.total_paid, 0) + COALESCE(r.total_discount, 0))
-                           >= (s.amps * mp.price_per_amp)
+                           >= (${DbHelper.effectiveAmps()} * mp.price_per_amp)
                  THEN 1 ELSE 0 END) AS paid
       FROM subscribers s
       LEFT JOIN (
@@ -923,7 +975,7 @@ class SubscriberRepository {
     final q =
         _paymentStatusFrom(month: month, isPaid: false, branchId: branchId);
     final r = await db.rawQuery(
-      'SELECT SUM(MAX(s.amps * mp.price_per_amp '
+      'SELECT SUM(MAX(' "${DbHelper.effectiveAmps()}" ' * mp.price_per_amp '
       '- COALESCE(r.total_paid, 0) - COALESCE(r.total_discount, 0), 0)) AS rem '
       '${q.sql}',
       q.args,
@@ -944,7 +996,8 @@ class SubscriberRepository {
     final q =
         _paymentStatusFrom(month: month, isPaid: isPaid, branchId: branchId);
     final rows = await db.rawQuery(
-      "SELECT IFNULL(s.category, 'standard') AS cat, SUM(s.amps) AS amps "
+      "SELECT IFNULL(s.category, 'standard') AS cat, "
+      "SUM(${DbHelper.effectiveAmps()}) AS amps "
       "${q.sql} GROUP BY IFNULL(s.category, 'standard')",
       q.args,
     );
@@ -972,9 +1025,19 @@ class SubscriberRepository {
   ///
   /// Takes the month TWICE (the `<= ?` and the EXISTS `month = ?`), in that
   /// order — every caller must push it twice.
+  /// v45 review — the receipt SAFETY VALVE wraps BOTH halves: a subscriber who
+  /// actually holds a valid receipt in the month stays part of it whatever the
+  /// start stamp or the month-level deactivation says (an older client that
+  /// billed them must never make them vanish). Same order as the backend's
+  /// `activeInMonth`, which short-circuits on coverage first. Three `?`, all
+  /// the month: activation, deactivation lookup, receipt evidence.
   static const String _activeInMonthSql =
-      "(COALESCE(billing_start_month, "
+      "((COALESCE(billing_start_month, "
       "substr(REPLACE(created_at, 'T', ' '), 1, 7), '0000-00') <= ? "
+      "AND COALESCE((SELECT h.active FROM subscriber_history h "
+      "WHERE h.subscriber_id = subscribers.id AND h.month <= ? "
+      "ORDER BY h.month DESC, COALESCE(h.updated_at, '') DESC, h.id DESC "
+      "LIMIT 1), 1) <> 0) "
       "OR EXISTS (SELECT 1 FROM receipts rr WHERE rr.subscriber_id = subscribers.id "
       "AND rr.month = ? AND rr.status = 'valid'))";
 
@@ -999,6 +1062,7 @@ class SubscriberRepository {
       clauses.add(_activeInMonthSql);
       args.add(month); // '<= ?'
       args.add(month); // EXISTS receipts month
+      args.add(month); // v45: deactivated-from-month
 
     }
     final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
@@ -1028,13 +1092,21 @@ class SubscriberRepository {
       clauses.add(_activeInMonthSql);
       args.add(month); // '<= ?'
       args.add(month); // EXISTS receipts month
+      args.add(month); // v45: deactivated-from-month
 
     }
     final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
+    // v45: month-scoped -> the amps IN FORCE for that month; all-time keeps the
+    // live amps (pre-v45 behaviour). The `?` sits in the SELECT list, so the
+    // month is bound FIRST.
+    final String ampsExpr = month == null
+        ? 'SUM(amps)'
+        : 'SUM(${DbHelper.effectiveAmpsParam(sub: 'subscribers')})';
+    final List<dynamic> ampsArgs = month == null ? args : <dynamic>[month, ...args];
     final rows = await db.rawQuery(
-      "SELECT IFNULL(category,'standard') as cat, SUM(amps) as amps "
+      "SELECT IFNULL(category,'standard') as cat, $ampsExpr as amps "
       "FROM subscribers $where GROUP BY IFNULL(category,'standard')",
-      args,
+      ampsArgs,
     );
     final map = <String, double>{};
     for (final row in rows) {
@@ -1066,16 +1138,22 @@ class SubscriberRepository {
       clauses.add(_activeInMonthSql);
       args.add(month); // '<= ?'
       args.add(month); // EXISTS receipts month
+      args.add(month); // v45: deactivated-from-month
 
     }
     final where = clauses.isEmpty ? '' : 'WHERE ${clauses.join(' AND ')}';
+    // v45 — same month-effective amps rule as ampsByCategory above.
+    final String ampsExpr = month == null
+        ? 'SUM(amps)'
+        : 'SUM(${DbHelper.effectiveAmpsParam(sub: 'subscribers')})';
+    final List<dynamic> ampsArgs = month == null ? args : <dynamic>[month, ...args];
     final rows = await db.rawQuery(
       "SELECT IFNULL(branch_id, '${DbHelper.kMainBranchId}') as br, "
-      "IFNULL(category,'standard') as cat, SUM(amps) as amps "
+      "IFNULL(category,'standard') as cat, $ampsExpr as amps "
       "FROM subscribers $where "
       "GROUP BY IFNULL(branch_id, '${DbHelper.kMainBranchId}'), "
       "IFNULL(category,'standard')",
-      args.isEmpty ? null : args,
+      ampsArgs.isEmpty ? null : ampsArgs,
     );
     final map = <String, Map<String, double>>{};
     for (final row in rows) {

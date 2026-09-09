@@ -1757,6 +1757,13 @@ var SYNC_COLUMNS={
     {label:"رئيسي",get:function(d){ return (d.is_main===1||d.is_main===true)?"نعم":"لا"; }},
     {label:"الحالة",get:function(d){ return (d.active===0||d.active===false)?"موقوف":"مفعّل"; }}
   ],
+  // v45: effective-dated amps / active-from-month history.
+  subscriber_history:[
+    {label:"المشترك",get:function(d){ return syncText(d.subscriber_id); }},
+    {label:"من شهر",get:function(d){ return syncText(d.month==="0000-00"?"البداية":d.month); }},
+    {label:"الأمبيرات",get:function(d){ return syncText(d.amps); }},
+    {label:"الحالة",get:function(d){ return (d.active==null||Number(d.active)!==0)?"فعّال":"موقوف"; }}
+  ],
   settlements:[
     // Accountant NAME is resolved by syncColumnsFor() via the accountants map;
     // falls back to the raw accountant_id when unresolved.

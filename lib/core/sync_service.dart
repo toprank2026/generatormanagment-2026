@@ -1,6 +1,7 @@
 import 'package:sqflite/sqflite.dart';
 import 'package:generatormanagment/core/logger.dart';
 import 'package:generatormanagment/data/db_helper.dart';
+import 'package:generatormanagment/core/session_cache.dart';
 import 'package:generatormanagment/data/repositories/sync_repository.dart';
 
 /// Drains the local change-capture outbox (written by SQLite triggers) and
@@ -124,6 +125,61 @@ class SyncService {
   /// longer freeze all synchronization for the whole account.
   Future<int> pull({String? since, String? receiptsMonth}) async {
     final records = await _repo.pull(since: since, receiptsMonth: receiptsMonth);
+    return _applyRecords(records);
+  }
+
+  /// v45 — the FULL restore for a new / empty device: every entity and ALL
+  /// receipts (no month scope), walked page by page so a large account never
+  /// has to fit one response inside the client timeout. Each page is applied
+  /// in its own transaction by the same code path as [pull]. Returns the total
+  /// number of records applied.
+  static const int fullPullPageSize = 500;
+  Future<int> pullFull() async {
+    int total = 0;
+    String? cursor;
+    int guard = 0;
+    while (true) {
+      final page = await _repo.pullPage(limit: fullPullPageSize, cursor: cursor);
+      total += await _applyRecords(page.records);
+      cursor = page.nextCursor;
+      if (cursor == null) break;
+      if (++guard > 10000) break; // never spin forever on a misbehaving server
+    }
+    // v45 review: defence in depth for the legacy price shapes above, and
+    // the persisted completion flag — set ONLY here, after EVERY page landed.
+    final db = await _db.database;
+    await db.delete('monthly_prices',
+        where: "id IS NULL OR id NOT LIKE '%|%|%'");
+    await _markInitialSync(true);
+    Log.d('SyncService: full pull applied $total records');
+    return total;
+  }
+
+  /// v45 — true when the device holds NO business data at all (a fresh
+  /// install, an interrupted first pull, or a cleared local DB): the signal
+  /// that a full restore is needed even though the session is cached.
+  Future<bool> isLocalEmpty() async {
+    final db = await _db.database;
+    for (final t in const ['subscribers', 'boards', 'receipts', 'expenses']) {
+      final r = await db.rawQuery('SELECT 1 FROM $t LIMIT 1');
+      if (r.isNotEmpty) return false;
+    }
+    return true;
+  }
+
+  /// v45 — the persisted "initial sync completed" flag, BEST-EFFORT: a
+  /// preferences failure (no plugin in a plain Dart test, a storage hiccup)
+  /// must never abort a wipe or a restore; at worst one extra resume runs.
+  Future<void> _markInitialSync(bool done) async {
+    try {
+      await SessionCache().setInitialSyncDone(done);
+    } catch (e) {
+      Log.w('SyncService: initial-sync flag not persisted: $e');
+    }
+  }
+
+  /// Applies pulled mirror records (shared by [pull] and [pullFull]).
+  Future<int> _applyRecords(List<Map<String, dynamic>> records) async {
     if (records.isEmpty) return 0;
 
     final db = await _db.database;
@@ -157,6 +213,22 @@ class SyncService {
               if (cols.isEmpty || cols.contains(key)) row[key] = v;
             });
             if (row.isEmpty) continue;
+            // v45 review: a mirror record whose primary key is missing, empty
+            // or different from its localId can only come from a never-
+            // tombstoned LEGACY row (pre-v5 month-keyed monthly_prices land
+            // with a NULL pk and multiply on every pull; v5 two-part ids
+            // duplicate the current three-part row). Skip-and-count, exactly
+            // like a record that fails to write.
+            final Object? pkVal = row[pk];
+            if (pkVal == null || '$pkVal'.isEmpty || '$pkVal' != localId) {
+              skipped++;
+              continue;
+            }
+            if (entity == 'monthly_prices' &&
+                '|'.allMatches(localId).length < 2) {
+              skipped++;
+              continue;
+            }
             await txn.insert(
               entity,
               row,
@@ -185,6 +257,7 @@ class SyncService {
   /// logout so nothing of the previous account survives on the device.
   Future<void> wipeAllLocalData() async {
     await _db.wipeAllTables();
+    await _markInitialSync(false); // v45: restore pending
     Log.d('SyncService: ALL local data wiped');
   }
 
@@ -199,6 +272,7 @@ class SyncService {
       }
       await txn.delete('sync_outbox');
     });
+    await _markInitialSync(false); // v45: restore pending
     Log.d('SyncService: local business data cleared');
   }
 }

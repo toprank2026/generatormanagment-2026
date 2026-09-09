@@ -53,6 +53,30 @@ class SessionCache {
   /// Timestamp (ISO-8601) of the last successful **online** session validation
   /// (`/auth/me` confirmed the session is still valid). Used to auto-logout a
   /// device that has been offline beyond the allowed threshold.
+  /// v45 — true once a FULL restore (`SyncService.pullFull`) has completed on
+  /// this device for the current session. Cleared by every local wipe. While
+  /// false, `bootstrap()` and the connectivity listener re-run the initial
+  /// sync — so an interrupted first restore (partial pages committed) is
+  /// resumed instead of being mistaken for "not empty, nothing to do".
+  Future<void> setInitialSyncDone(bool value) async {
+    final p = await SharedPreferences.getInstance();
+    await p.setBool('initial_sync_done', value);
+  }
+
+  Future<bool> getInitialSyncDone() async {
+    final p = await SharedPreferences.getInstance();
+    return p.getBool('initial_sync_done') ?? false;
+  }
+
+  /// v45 review — the RAW tri-state: `null` = never recorded (a pre-v45
+  /// install, or a device that predates the flag), `false` = a restore is
+  /// genuinely pending (an explicit wipe), `true` = completed. Only `false`
+  /// may trigger a full re-download on a device that already holds data.
+  Future<bool?> getInitialSyncDoneRaw() async {
+    final p = await SharedPreferences.getInstance();
+    return p.getBool('initial_sync_done');
+  }
+
   Future<void> setLastOnlineValidationAt(String iso) async {
     final p = await SharedPreferences.getInstance();
     await p.setString(_kLastOnlineValidation, iso);

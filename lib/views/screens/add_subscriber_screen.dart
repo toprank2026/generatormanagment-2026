@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:uuid/uuid.dart';
 import 'package:generatormanagment/controllers/core_controller.dart';
+import 'package:generatormanagment/controllers/month_controller.dart';
 import 'package:generatormanagment/controllers/branch_controller.dart';
 import 'package:generatormanagment/data/models/core_models.dart';
 import 'package:generatormanagment/data/repositories/core_repositories.dart';
@@ -111,6 +112,9 @@ class _AddSubscriberScreenState extends State<AddSubscriberScreen> {
   // stays selectable.
   Future<void> _loadTakenCircuits() async {
     final taken = await SubscriberRepository().takenCircuitIds(
+      activeInMonth: Get.isRegistered<MonthController>()
+          ? Get.find<MonthController>().selectedMonth.value
+          : null,
       branchId: Get.find<BranchController>().writeBranchId,
     );
     if (isEdit) taken.remove(widget.subscriber!.circuitId);
@@ -405,8 +409,18 @@ class _AddSubscriberScreenState extends State<AddSubscriberScreen> {
 
       setState(() => _saving = true);
       try {
+        // v45: an amps change applies from the selected month ONWARD —
+        // earlier months keep the value they were billed on. Folded into the
+        // success message: a snackbar raised BEFORE Get.back() is what GetX
+        // closes instead of popping the screen (review finding).
+        String? ampsNote;
         if (isEdit) {
           await controller.updateSubscriber(sub);
+          if (widget.subscriber!.amps != sub.amps &&
+              Get.isRegistered<MonthController>()) {
+            ampsNote = '${'amps_effective_from'.tr} '
+                '(${Get.find<MonthController>().selectedMonth.value})';
+          }
         } else {
           await controller.addSubscriber(sub);
         }
@@ -414,7 +428,8 @@ class _AddSubscriberScreenState extends State<AddSubscriberScreen> {
         Get.back();
         Get.snackbar(
           "success".tr,
-          isEdit ? "subscriber_updated".tr : "subscriber_added".tr,
+          ampsNote ??
+              (isEdit ? "subscriber_updated".tr : "subscriber_added".tr),
           backgroundColor: Colors.green,
           colorText: Colors.white,
           margin: const EdgeInsets.all(16),

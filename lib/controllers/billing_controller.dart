@@ -4,6 +4,7 @@ import 'package:generatormanagment/data/models/billing_models.dart';
 import 'package:generatormanagment/data/models/core_models.dart';
 import 'package:generatormanagment/data/repositories/billing_repositories.dart';
 import 'package:generatormanagment/data/repositories/core_repositories.dart';
+import 'package:generatormanagment/data/repositories/subscriber_history_repository.dart';
 import 'package:generatormanagment/data/repositories/settlement_repository.dart';
 import 'package:generatormanagment/controllers/auth_controller.dart';
 import 'package:generatormanagment/controllers/branch_controller.dart';
@@ -18,6 +19,7 @@ enum ReverseResult { ok, notAllowed, alreadyReversed, blockedSettled, error }
 
 class BillingController extends GetxController {
   final MonthlyPriceRepository _priceRepo = MonthlyPriceRepository();
+  final SubscriberHistoryRepository _historyRepo = SubscriberHistoryRepository();
   final ReceiptRepository _receiptRepo = ReceiptRepository();
   final SettlementRepository _settleRepo = SettlementRepository();
   final BranchController _branch = Get.find();
@@ -181,6 +183,9 @@ class BillingController extends GetxController {
   /// (getDueAmount returns 0.0 for BOTH, which made the detail screen show a
   /// false "paid in full" while every list counted the subscriber unpaid).
   Future<bool> hasPriceFor(Subscriber sub, String month) async {
+    // v45 review: "not billable" also covers a month-level deactivation, so
+    // the detail screen hides collection instead of offering a phantom due.
+    if (!await _historyRepo.activeAt(sub.id, month)) return false;
     final String? branchId = sub.branchId ?? _branch.scopeBranchId;
     return await _priceRepo.getByMonth(month,
             branchId: branchId, category: sub.category) !=
@@ -193,12 +198,22 @@ class BillingController extends GetxController {
     // (active branch null), and never counts another branch's payments.
     final String? branchId = sub.branchId ?? _branch.scopeBranchId;
 
+    // v45 review: a subscriber deactivated from an earlier-or-equal month is
+    // not part of this month's billing at all — the SQL already excludes them
+    // (DbHelper.activeAtMonth), and the detail screen must agree.
+    if (!await _historyRepo.activeAt(sub.id, month)) return 0.0;
+
     // 1. Get price for the month (per-branch AND per-category pricing, R4)
     MonthlyPrice? mp = await _priceRepo.getByMonth(month,
         branchId: branchId, category: sub.category);
     if (mp == null) return 0.0; // No price set for this category/month
 
-    double totalDue = sub.amps * mp.pricePerAmp;
+    // v45: price the month on the amps IN FORCE for it (history), else the
+    // subscriber's live amps — the Dart twin of DbHelper.effectiveAmps, so the
+    // detail screen and every list agree.
+    final double? histAmps =
+        await _historyRepo.effectiveAmpsFor(sub.id, month);
+    double totalDue = (histAmps ?? sub.amps) * mp.pricePerAmp;
 
     // 2. Subtract COVERAGE (this branch's receipts only). Coverage = cash paid
     //    PLUS any discount waived (P5), so a discounted FULL payment shows due 0.
@@ -324,7 +339,11 @@ class BillingController extends GetxController {
       receiptNo: 0,
       subscriberId: s.id,
       month: selectedMonth.value,
-      ampsSnapshot: s.amps,
+      // v45 review: the amps that actually priced this month's due (the
+      // history value), so the printed receipt cannot contradict itself.
+      ampsSnapshot: await _historyRepo.effectiveAmpsFor(
+              s.id, selectedMonth.value) ??
+          s.amps,
       priceSnapshot: mp.pricePerAmp,
       paidAmount: cash,
       remainingAfter: due - cash - discountValue,

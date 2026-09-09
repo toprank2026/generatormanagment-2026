@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:generatormanagment/controllers/branch_controller.dart';
 import 'package:generatormanagment/controllers/month_controller.dart';
 import 'package:generatormanagment/controllers/sync_controller.dart';
+import 'package:generatormanagment/core/sync_service.dart';
 import 'package:generatormanagment/data/db_helper.dart';
 import 'package:generatormanagment/data/models/account.dart';
 import 'package:generatormanagment/data/models/user_model.dart';
@@ -207,6 +208,31 @@ class AuthController extends GetxController {
         isLoggedIn.value = true;
         if (await _net.isOnline()) {
           await _refreshFromServer();
+          // v45: a signed-in device whose local business DB is EMPTY (fresh
+          // install, interrupted first pull, cleared data) used to open
+          // "normally" with no data and never recover. Restore it now.
+          try {
+            if (isLoggedIn.value && Get.isRegistered<SyncController>()) {
+              final bool empty = await SyncService().isLocalEmpty();
+              final bool? done = await _cache.getInitialSyncDoneRaw();
+              if (empty) {
+                // Nothing to show: restore VISIBLY before the user can act.
+                await Get.find<SyncController>().initialSync(silent: false);
+              } else if (done == null) {
+                // v45 review — upgrade day: every pre-v45 install has no flag
+                // yet, and its data is already complete. Adopt it instead of
+                // re-downloading the whole mirror behind the splash spinner.
+                await _cache.setInitialSyncDone(true);
+              } else if (done == false) {
+                // A restore was genuinely interrupted (an explicit wipe left
+                // the flag false). Resume in the BACKGROUND — never block the
+                // splash on it, the device already has data to show.
+                unawaited(Get.find<SyncController>().initialSync(silent: true));
+              }
+            }
+          } catch (e) {
+            Log.w('bootstrap initial sync skipped: $e');
+          }
         } else {
           // Offline launch: enforce the offline-too-long auto-logout rule.
           await _enforceOfflineLimit();
@@ -391,7 +417,11 @@ class AuthController extends GetxController {
     } else {
       try {
         if (Get.isRegistered<SyncController>()) {
-          await Get.find<SyncController>().pull(silent: true);
+          // v45: a FULL restore (every month), waiting out any heartbeat. On
+          // an EMPTY device it is shown (blocking overlay) so the owner never
+          // interacts with an empty app while it fills.
+          final bool empty = await SyncService().isLocalEmpty();
+          await Get.find<SyncController>().initialSync(silent: !empty);
         }
       } catch (e) {
         Log.w('owner post-login pull skipped: $e');
@@ -810,11 +840,25 @@ class AuthController extends GetxController {
   /// loads on the next successful sync).
   Future<void> _onAccountantLoggedIn(Account acc) async {
     try {
+      bool restored = false;
       if (Get.isRegistered<SyncController>()) {
-        await Get.find<SyncController>().pull(silent: true);
+        // v45: a FULL restore (every month), waiting out any heartbeat;
+        // visible on an empty device.
+        final bool empty = await SyncService().isLocalEmpty();
+        restored =
+            await Get.find<SyncController>().initialSync(silent: !empty);
       }
+      // v45 review — branch confinement is a SECURITY boundary and must not
+      // depend on a network restore succeeding: always activate the
+      // accountant's own branch. (The earlier concern — a persisted Main
+      // fallback after a failed restore — is covered because `initialSync`
+      // re-activates `acc.branchId` itself after any later successful
+      // restore, so a null/again-null id is re-resolved then.)
       if (Get.isRegistered<BranchController>()) {
         await Get.find<BranchController>().reloadAndActivate(acc.branchId);
+      }
+      if (!restored) {
+        Log.w('accountant login: restore incomplete; branch confined anyway');
       }
     } catch (e) {
       Log.w('accountant post-login pull skipped: $e');
