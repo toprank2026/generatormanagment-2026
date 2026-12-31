@@ -58,3 +58,8 @@ backend/*.db
 .shot.png
 .smoke_test.mjs
 *.smoke_backups/
+
+# --- Website explanations: the clips and their pictures (about 90 MB) are too big for git ---
+# They go to online storage. The list of the clips, learn/data.json, stays in git.
+backend/public/admin/learn/*.mp4
+backend/public/admin/learn/*.jpg

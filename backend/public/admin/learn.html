@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="color-scheme" content="light" />
+<title>شروحات فلاش</title>
+<link rel="icon" href="blue.png" />
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap">
+<style>
+  :root{--primary:#1565C0;--primary-dark:#0d47a1;--bg:#fff;--border:#e2e6ee;--text:#1f2733;--muted:#5b667a;--r:4px;--nav:64px}
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth;scroll-padding-top:calc(var(--nav) + 64px)}
+  body{margin:0;font-family:"Cairo","Segoe UI","Tahoma",Arial,sans-serif;background:var(--bg);color:var(--text);font-size:16px;line-height:1.7;-webkit-font-smoothing:antialiased}
+  a{color:var(--primary);text-decoration:none}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:start}
+  :focus-visible{outline:2px solid var(--primary);outline-offset:2px;border-radius:var(--r)}
+  svg{width:22px;height:22px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .wrap{max-width:1180px;margin:0 auto;padding:0 20px}
+  [hidden]{display:none!important}
+
+  /* top bar */
+  .nav{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid var(--border)}
+  .nav .wrap{display:flex;align-items:center;justify-content:space-between;height:var(--nav)}
+  .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px;color:var(--text)}
+  .brand img{width:32px;height:32px;border-radius:var(--r)}
+  .nav nav{display:flex;gap:26px}
+  .nav nav a{color:var(--text);font-weight:700;padding:10px 0}
+  .nav nav a:hover{color:var(--primary)}
+
+  /* title and search */
+  .top{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:20px 0 12px}
+  h1{font-size:32px;font-weight:800;margin:0;line-height:1.3}
+  .search{display:flex;align-items:center;gap:10px;flex:0 1 420px;height:48px;border:1px solid #c3cbd9;border-radius:var(--r);padding:0 14px;color:var(--muted)}
+  .search:focus-within{border-color:var(--primary);color:var(--primary)}
+  .search input{flex:1;min-width:0;height:100%;border:0;outline:0;background:none;font:inherit;color:var(--text)}
+
+  /* sections */
+  .tabs{position:sticky;top:var(--nav);z-index:10;background:#fff;border-bottom:1px solid var(--border)}
+  .tabs .wrap{display:flex;justify-content:space-between;gap:16px;overflow-x:auto;scrollbar-width:none}
+  .tabs .wrap::-webkit-scrollbar{display:none}
+  .tabs a{color:var(--muted);font-weight:700;font-size:14px;white-space:nowrap;padding:11px 0 9px;border-bottom:3px solid transparent}
+  .tabs a:hover{color:var(--text)}
+  .tabs a[aria-current]{color:var(--primary);border-color:var(--primary)}
+
+  /* questions */
+  .cols{display:grid;grid-template-columns:minmax(0,1fr) 740px;gap:44px;align-items:start;padding:22px 20px 70px}
+  .group+.group{margin-top:34px}
+  h2{font-size:19px;font-weight:800;margin:0 0 6px}
+  .list{list-style:none;margin:0;padding:0}
+  .list button{display:flex;align-items:center;gap:12px;width:100%;min-height:50px;padding:9px 0;border-bottom:1px solid var(--border);font-weight:600}
+  .list button svg{width:20px;height:20px;color:var(--muted)}
+  .list button:hover{color:var(--primary)}
+  .list button:hover svg{color:var(--primary)}
+  .list .q{flex:1}
+  .list time,.steps time{color:var(--muted);font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
+  .list button[aria-current]{color:var(--primary);font-weight:800}
+  .list button[aria-current] svg,.list button[aria-current] time{color:var(--primary)}
+  .none{padding:26px 0;font-weight:700}
+
+  /* the clip */
+  .clip{position:sticky;top:calc(var(--nav) + 72px);display:grid;grid-template-columns:340px minmax(0,1fr);column-gap:30px;align-content:start}
+  .clip .head{grid-column:1/-1;display:flex;align-items:center;gap:8px;margin-bottom:12px}
+  .clip h2{font-size:25px;line-height:1.4;margin:0;outline:0}
+  .back{display:none;width:48px;height:48px;margin-inline-start:-13px;align-items:center;justify-content:center}
+  .screen{align-self:start;aspect-ratio:9/16;max-height:calc(100vh - 284px);background:#030d22;border-radius:var(--r);overflow:hidden;margin-inline-end:auto;max-width:100%}
+  .screen video{display:block;width:100%;height:100%;object-fit:contain}
+  .steps{list-style:none;margin:0;padding:0;border-top:1px solid var(--border)}
+  .steps button{display:flex;gap:12px;width:100%;min-height:50px;padding:11px 0;border-bottom:1px solid var(--border);font-weight:600;line-height:1.6}
+  .steps .n{flex:none;width:16px;font-weight:800;color:var(--muted)}
+  .steps .s{flex:1}
+  .steps button:hover{color:var(--primary)}
+  .steps button[aria-current]{color:var(--primary);font-weight:800}
+  .steps button[aria-current] .n,.steps button[aria-current] time{color:var(--primary)}
+  .acts{display:flex;flex-wrap:wrap;gap:6px 24px;margin-top:12px}
+  .acts a,.acts button{display:inline-flex;align-items:center;gap:8px;min-height:48px;font-weight:700;color:var(--text)}
+  .acts a:hover,.acts button:hover{color:var(--primary)}
+  .next{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:50px;margin-top:10px;padding:10px 18px;border-radius:var(--r);background:var(--primary);color:#fff;font-weight:700;text-align:center}
+  .next:hover{background:var(--primary-dark)}
+  .auto{display:inline-flex;align-items:center;gap:10px;min-height:48px;font-weight:700;cursor:pointer}
+  .auto input{width:20px;height:20px;margin:0;accent-color:var(--primary)}
+
+  footer{border-top:1px solid var(--border);padding:26px 0}
+  footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center;justify-content:space-between}
+  footer a{color:var(--text);font-weight:700}
+  footer a:hover{color:var(--primary)}
+
+  @media(max-width:1180px){.cols{grid-template-columns:minmax(0,1fr) 640px;gap:30px}.clip{grid-template-columns:300px minmax(0,1fr);column-gap:22px}}
+  @media(max-width:1000px){
+    .cols{display:block;padding-top:18px}
+    .clip{display:none;position:static}
+    .watch .clip{display:block}
+    .watch .nav,.watch .top,.watch .tabs,.watch #list,.watch footer{display:none}
+    .watch .cols{padding-top:6px}
+    .clip .head{margin-bottom:8px}
+    .clip h2{font-size:21px}
+    .back{display:flex;flex:none}
+    .screen{width:auto;margin-inline:auto;max-height:calc(100vh - 84px);max-height:calc(100svh - 84px)}
+    .steps{margin-top:18px}
+  }
+  @media(max-width:620px){
+    .top{flex-direction:column;align-items:stretch;gap:14px;padding:22px 0 12px}
+    .search{flex:none}
+    h1{font-size:26px}
+  }
+  @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5z"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 13v6h14v-6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+</defs></svg>
+
+<div class="nav"><div class="wrap">
+  <a class="brand" href="landing.html"><img src="blue.png" alt="" />Flash</a>
+  <nav><a href="landing.html">الرئيسية</a><a href="https://wa.me/9647755798668" target="_blank" rel="noopener">واتساب</a></nav>
+</div></div>
+
+<div class="wrap"><div class="top">
+  <h1>شروحات فلاش</h1>
+  <label class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="q" type="search" placeholder="ابحث" aria-label="ابحث" autocomplete="off" /></label>
+</div></div>
+
+<div class="tabs"><nav class="wrap" id="tabs" aria-label="الأقسام"></nav></div>
+
+<main class="wrap cols">
+  <div id="list"></div>
+  <article class="clip" id="clip" hidden>
+    <div class="head"><button class="back" id="back" aria-label="كل الشروحات"><svg aria-hidden="true"><use href="#i-back"/></svg></button><h2 id="name" tabindex="-1"></h2></div>
+    <div class="screen"><video id="video" controls playsinline preload="metadata"></video></div>
+    <div>
+      <ol class="steps" id="steps"></ol>
+      <div class="acts">
+        <button id="share"><svg aria-hidden="true"><use href="#i-share"/></svg><span>مشاركة</span></button>
+        <a id="down" download><svg aria-hidden="true"><use href="#i-down"/></svg><span>تنزيل</span></a>
+        <label class="auto"><input type="checkbox" id="auto" />تشغيل متتالي</label>
+      </div>
+      <button class="next" id="next"></button>
+    </div>
+  </article>
+</main>
+
+<footer><div class="wrap">
+  <a href="landing.html">Flash</a>
+  <a href="https://wa.me/9647755798668" target="_blank" rel="noopener">واتساب <span dir="ltr">0775 579 8668</span></a>
+</div></footer>
+
+<script>
+(function(){
+  'use strict';
+  // The clips and their steps come from learn/data.json. A clip is <id>.mp4 with its picture <id>.jpg, both in MEDIA:
+  // to load them from online storage, put its address there, ending with "/". The address of a clip on this page
+  // is #<id>, or #<id>/<step> to start at one step.
+  var MEDIA = 'learn/', $ = function(id){ return document.getElementById(id); };
+  var video = $('video'), all = [], byId = {}, now = null, wide = matchMedia('(min-width:1001px)');
+
+  function el(tag, cls, text){ var e = document.createElement(tag); if(cls) e.className = cls; if(text != null) e.textContent = text; return e; }
+  function icon(id){ var s = document.createElementNS('http://www.w3.org/2000/svg','svg'), u = document.createElementNS('http://www.w3.org/2000/svg','use'); s.setAttribute('aria-hidden','true'); u.setAttribute('href','#'+id); s.appendChild(u); return s; }
+  function clock(s){ s = Math.round(s); return Math.floor(s/60) + ':' + ('0' + s%60).slice(-2); }
+  // Spelling differences that should not matter when searching.
+  function plain(s){ return String(s).toLowerCase().replace(/[\u064B-\u0652\u0640؟?،,.:!]/g,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/گ/g,'ك').replace(/چ/g,'ج').replace(/\s+/g,' ').trim(); }
+
+  // The words that count in a question: "كيف أضيف المشترك؟" looks for اضيف and مشترك.
+  var SKIP = ' شلون اشلون كيف كيفيه طريقه شنو شو شسوي وين ليش هل اريد ممكن اكدر في من على عن الى اذا ';
+  function asked(q){ var ws = plain(q).split(' '), key = ws.filter(function(w){ return SKIP.indexOf(' ' + w + ' ') < 0; }); return (key.length ? key : ws).map(function(w){ return w.length > 4 ? w.replace(/^ال/, '') : w; }); }
+
+  function build(data){
+    data.sections.forEach(function(sec){
+      var mine = data.lessons.filter(function(l){ return l.sec === sec.id; }); if(!mine.length) return;
+      var tab = el('a', '', sec.name); tab.href = '#s-' + sec.id; tab.dataset.sec = sec.id; $('tabs').appendChild(tab);
+      var box = el('section', 'group'), ul = el('ul', 'list'); box.id = 's-' + sec.id; box.appendChild(el('h2', '', sec.name));
+      mine.forEach(function(l){
+        var li = el('li'), b = el('button'); b.appendChild(icon('i-play')); b.appendChild(el('span', 'q', l.title)); var t = el('time', '', clock(l.dur)); t.dir = 'ltr'; b.appendChild(t);
+        b.addEventListener('click', function(){ go(l.id, 0, true); }); li.appendChild(b); ul.appendChild(li);
+        l.row = b; l.li = li; l.find = plain(l.title + ' ' + sec.name + ' ' + l.steps.map(function(s){ return s.text; }).join(' ') + ' ' + (l.words || '')); all.push(l); byId[l.id] = l;
+      });
+      box.appendChild(ul); $('list').appendChild(box);
+    });
+    var none = el('div', 'none', 'لا توجد نتيجة'); none.id = 'none'; none.hidden = true; $('list').appendChild(none);
+    pick = spy(); route(false);
+  }
+
+  // Opens a clip. Its address changes with it, so it can be shared; on a phone one step back always returns to the list.
+  var playNext = false, fromList = false, pick = null;
+  function go(id, step, play){
+    var h = '#' + id + (step ? '/' + step : ''), inside = document.body.classList.contains('watch');
+    if(location.hash === h || (inside && !wide.matches)){ history.replaceState(null, '', h); route(play); return; }
+    if(!inside) fromList = true; playNext = play; location.hash = h;
+  }
+  function route(play){
+    var m = /^#([a-z]+)(?:\/(\d+))?$/.exec(location.hash), l = m && byId[m[1]];
+    if(l) return open(l, Number(m[2]) || 0, play, true);
+    document.body.classList.remove('watch'); document.title = 'شروحات فلاش';
+    if(!wide.matches) video.pause(); else if(!now && all.length) open(all[0], 0, false, false);
+  }
+  function toList(){ if(fromList){ fromList = false; history.back(); } else { history.replaceState(null, '', location.pathname + location.search); route(false); } if(now) setTimeout(function(){ now.row.scrollIntoView({ block: 'center' }); now.row.focus({ preventScroll: true }); }, 60); }
+  function open(l, step, play, chosen){
+    var other = now !== l; if(other){
+      if(now) now.row.removeAttribute('aria-current'); now = l; l.row.setAttribute('aria-current', 'true');
+      $('clip').hidden = false; $('name').textContent = l.title; video.poster = MEDIA + l.id + '.jpg'; video.src = MEDIA + l.id + '.mp4'; video.setAttribute('aria-label', l.title);
+      $('down').href = MEDIA + l.id + '.mp4'; $('down').download = l.title.replace(/[؟?]/g, '') + '.mp4';
+      var ol = $('steps'); ol.textContent = ''; l.btn = l.steps.map(function(s, i){ var li = el('li'), b = el('button'); b.appendChild(el('span', 'n', i + 1)); b.appendChild(el('span', 's', s.text)); var t = el('time', '', clock(s.t)); t.dir = 'ltr'; b.appendChild(t); b.addEventListener('click', function(){ go(l.id, i + 1, true); }); li.appendChild(b); ol.appendChild(li); return b; });
+      var n = all[all.indexOf(l) + 1]; $('next').hidden = !n; if(n) $('next').textContent = 'التالي: ' + n.title;
+    }
+    if(chosen){ document.title = l.title + ' | فلاش'; document.body.classList.add('watch'); if(!wide.matches){ scrollTo(0, 0); if(other) $('name').focus({ preventScroll: true }); } else if(other){ follow(l.row); pick(l.sec); } }
+    if(step || (play && !other)) seek(step ? l.steps[Math.min(step, l.steps.length) - 1].t + (play ? 0.05 : 0.8) : 0); mark();
+    if(play){ var p = video.play(); if(p && p.catch) p.catch(function(){}); }
+  }
+  // Beside the player the list moves along, so the clip that is open can always be seen in it.
+  function follow(b){ var r = b.getBoundingClientRect(); if(b.offsetParent && (r.top < 130 || r.bottom > innerHeight - 20)) b.scrollIntoView({ block: 'center' }); }
+  function seek(t){ if(video.readyState > 0) video.currentTime = t; else video.addEventListener('loadedmetadata', function f(){ video.removeEventListener('loadedmetadata', f); video.currentTime = t; }); }
+  function mark(){ if(!now) return; var t = video.currentTime, on = -1; now.steps.forEach(function(s, i){ if(t >= s.t) on = i; }); now.btn.forEach(function(b, i){ if(i === on) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); }); }
+  function after(){ var n = all[all.indexOf(now) + 1]; if(n) go(n.id, 0, true); }
+
+  // Highlights the section on screen: the one that was tapped or whose clip was opened, else the last one whose title has passed the upper third.
+  function spy(){
+    var tabs = Array.prototype.slice.call($('tabs').children), hold = 0, asked = false;
+    function show(a){
+      if(a.hasAttribute('aria-current')) return; tabs.forEach(function(t){ t.removeAttribute('aria-current'); }); a.setAttribute('aria-current', 'true');
+      var r = $('tabs'), c = a.getBoundingClientRect(), b = r.getBoundingClientRect(); if(c.left < b.left || c.right > b.right) r.scrollBy({ left: c.left < b.left ? c.left - b.left - 20 : c.right - b.right + 20 });
+    }
+    function look(){
+      asked = false; if(Date.now() < hold || !$('list').offsetParent) return; var on = tabs.filter(function(t){ return !$('s-' + t.dataset.sec).hidden; }), at = on[0]; if(!at) return;
+      if(scrollY > 0 && innerHeight + scrollY >= document.documentElement.scrollHeight - 2) at = on[on.length - 1];
+      else on.forEach(function(t){ if($('s-' + t.dataset.sec).getBoundingClientRect().top < innerHeight * 0.33) at = t; });
+      show(at);
+    }
+    function choose(t){ hold = Date.now() + 1000; show(t); }
+    tabs.forEach(function(t){ t.addEventListener('click', function(){ choose(t); }); });
+    addEventListener('scroll', function(){ if(!asked){ asked = true; requestAnimationFrame(look); } }, { passive: true }); show(tabs[0]);
+    return function(sec){ choose(tabs.filter(function(t){ return t.dataset.sec === sec; })[0]); };
+  }
+
+  $('q').addEventListener('input', function(){
+    var ws = asked(this.value), any = false; all.forEach(function(l){ var hit = ws.every(function(w){ return l.find.indexOf(w) >= 0; }); l.li.hidden = !hit; any = any || hit; });
+    Array.prototype.forEach.call(document.querySelectorAll('.group'), function(g){ g.hidden = !g.querySelector('li:not([hidden])'); }); $('none').hidden = any;
+  });
+  $('back').addEventListener('click', toList);
+  $('next').addEventListener('click', after);
+  $('share').addEventListener('click', function(){
+    var url = location.origin + location.pathname + '#' + now.id, label = this.querySelector('span');
+    if(navigator.share && !wide.matches){ navigator.share({ title: now.title, url: url }).catch(function(){}); return; }
+    var done = function(){ label.textContent = 'تم نسخ الرابط'; setTimeout(function(){ label.textContent = 'مشاركة'; }, 1800); };
+    if(navigator.clipboard) navigator.clipboard.writeText(url).then(done, function(){ prompt('الرابط', url); }); else prompt('الرابط', url);
+  });
+  video.addEventListener('timeupdate', mark); video.addEventListener('seeked', mark);
+  video.addEventListener('ended', function(){ if($('auto').checked) after(); });
+  addEventListener('hashchange', function(){ var p = playNext; playNext = false; route(p); });
+  wide.addEventListener('change', function(){ route(!video.paused); });
+
+  fetch('learn/data.json').then(function(r){ if(!r.ok) throw r; return r.json(); }).then(build).catch(function(){ $('list').appendChild(el('div', 'none', 'تعذّر تحميل الشروحات')); });
+})();
+</script>
+</body>
+</html>

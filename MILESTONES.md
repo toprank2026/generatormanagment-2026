@@ -310,3 +310,13 @@ feature**. Status: ✅ done · 🔄 in progress · ⬜ todo.
 - ✅ Gate: `flutter analyze` 0 errors/0 warnings · **125 Flutter tests** (+13) · **190 backend tests** (+3: paged walk == unpaged set, entity + permission, dashboard twin) · panel JS syntax · adversarial review · APK against the Flash API default.
 - 🚨 **Deploy order:** `subscriber_history` is a new sync entity → **backend first, then the APK** (an unknown entity 400s the whole push batch and `pull()` pushes first). A v42a device in the field simply ignores the new entity on pull (unknown entity → skipped) and keeps pricing every month on `subscribers.amps` — the pre-v45 behaviour, no worse than today; update devices together.
 
+## Website — video explanations («الشروحات»)
+
+- ✅ **New public page `backend/public/admin/learn.html`** (`/admin/learn.html`): 57 short spoken and captioned clips, one per question a customer asks («شلون أضيف مشترك جديد؟», «انگطع النت، شسوي؟» …), in 11 groups that follow the work from opening an account to the owner panel. Search, group tabs, the steps of each clip with a jump to every step, share, download, next, and a play-through of the whole set. Every question has its own link (`learn.html#<id>`, or `#<id>/<step>`), so support can answer a customer with one link.
+- ✅ **The search understands everyday words**: «باسورد», «برنتر», «ديون», «جابي» and whole questions («كيف أضيف مشترك؟») find the right clip. The extra words are in `data.json` (`words`) and are never shown.
+- ✅ **Linked from the landing page** — menu, «طريقة الاستخدام» and the footer.
+- ✅ **The content is data, not markup**: `backend/public/admin/learn/data.json` (names, steps, times) + `<id>.mp4` + `<id>.jpg`. Adding, renaming or replacing a clip never touches the page. The files are produced by the film project (`tools/site.mjs`); don't edit them by hand.
+- ✅ **Every clip is spoken in Iraqi Arabic** (ElevenLabs voice "Sarmad", voice only, no music). The voice says exactly what the captions show, so a clip also works with the sound off.
+- ℹ️ The screens in the clips are recorded from the real app code (v45). To correct one spoken line, follow «صوت الشروحات» in the film project's `README.md`; the picture is never encoded again.
+- ⬜ **Online storage for the clips**: the 57 clips and 57 pictures (`learn/*.mp4`, `learn/*.jpg`, about 90 MB) are in `.gitignore` because they are too big for git, so they are only on the owner's computer. When they have an online address, put it in `MEDIA` in `learn.html` (one line).
+- 🚨 **Deploy:** not before the clips are online. Without them `learn.html` opens with its list but no video, and the landing page already links to it.
